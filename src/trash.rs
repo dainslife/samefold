@@ -101,31 +101,49 @@ mod freedesktop {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
-    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
+    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statfs, statx};
 
     use super::*;
 
     pub fn trash(path: &Path, home: &Path) -> Result<PathBuf> {
-        match move_into(home, path, path) {
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
-            result => return result.context("휴지통으로 옮길 수 없음"),
-        }
         let top = mount_root(path).context("디스크를 확인할 수 없음")?;
+        let near = home.ancestors().find(|p| p.exists());
+        let at_home = near.is_some_and(|p| mount_root(&p.join("x")).is_ok_and(|t| t == top));
+        if at_home {
+            return move_into(home, path, path).context("휴지통으로 옮길 수 없음");
+        }
         let shown = path.strip_prefix(&top)?;
         volume_trash(&top)
             .and_then(|folder| move_into(&folder, path, shown))
             .context("이 디스크에는 휴지통을 쓸 수 없어 보내지 않음")
     }
 
-    /// 파일이 있는 디스크가 연결된 폴더
+    /// 파일이 있는 디스크가 연결된 폴더. 상위 폴더의 심볼릭 링크를 풀고 찾는다.
     pub fn mount_root(path: &Path) -> io::Result<PathBuf> {
-        for folder in path.ancestors().skip(1) {
-            let stat = statx(CWD, folder, AtFlags::empty(), StatxFlags::BASIC_STATS)?;
-            if stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT) {
+        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        for folder in folder.canonicalize()?.ancestors() {
+            if is_mount_root(folder, marked_as_root(folder))? {
                 return Ok(folder.to_owned());
             }
         }
         Err(io::ErrorKind::NotFound.into())
+    }
+
+    /// `marked`: 커널이 알려 준 값. 5.8보다 오래된 커널은 모르므로 장치 번호로 판단한다.
+    pub fn is_mount_root(folder: &Path, marked: Option<bool>) -> io::Result<bool> {
+        let Some(parent) = folder.parent() else {
+            return Ok(true);
+        };
+        match marked {
+            Some(marked) => Ok(marked),
+            None => Ok(folder.metadata()?.dev() != parent.metadata()?.dev()),
+        }
+    }
+
+    fn marked_as_root(folder: &Path) -> Option<bool> {
+        let stat = statx(CWD, folder, AtFlags::empty(), StatxFlags::BASIC_STATS).ok()?;
+        let root = StatxAttributes::MOUNT_ROOT;
+        (stat.stx_attributes_mask.contains(root)).then(|| stat.stx_attributes.contains(root))
     }
 
     /// 관리자가 만든 `.Trash/사용자`가 있으면 그것을, 아니면 `.Trash-사용자`를 쓴다.
@@ -147,12 +165,17 @@ mod freedesktop {
         }
     }
 
-    /// 다른 사람의 폴더나 심볼릭 링크로 보내지 않는다.
+    /// 다른 사람의 폴더나 심볼릭 링크로 보내지 않는다. 폴더 주인이 파일을 지울 수 있다.
     fn is_own(folder: &Path, uid: u32) -> bool {
-        // FAT 계열은 소유자가 다르게 보일 수 있지만, 그때는 모두에게 열려 있다.
         folder
             .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || m.mode() & 0o777 == 0o777))
+            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || has_no_owners(folder)))
+    }
+
+    /// FAT, exFAT, NTFS에서는 연결한 방식에 따라 모든 파일의 주인이 하나로 보인다.
+    fn has_no_owners(folder: &Path) -> bool {
+        const TYPES: [u64; 3] = [0x4d44, 0x2011_bab0, 0x7366_746e];
+        statfs(folder).is_ok_and(|s| TYPES.contains(&(s.f_type as u64)))
     }
 
     fn make_private(folder: &Path) -> io::Result<()> {
@@ -295,9 +318,9 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    use super::freedesktop::{mount_root, move_into, volume_trash};
+    use super::freedesktop::{is_mount_root, mount_root, move_into, volume_trash};
     use super::*;
 
     /// 다른 디스크로는 복사하지도, 원본을 지우지도 않는다.
@@ -328,6 +351,9 @@ mod tests {
             mount_root(Path::new("/dev/shm/x")).unwrap(),
             Path::new("/dev/shm")
         );
+        // 오래된 커널
+        assert!(is_mount_root(Path::new("/dev/shm"), None).unwrap());
+        assert!(!is_mount_root(Path::new("/usr/bin"), None).unwrap());
         let dir = tempfile::tempdir().unwrap();
         let uid = rustix::process::getuid().as_raw();
         let own = volume_trash(dir.path()).unwrap();
@@ -335,5 +361,12 @@ mod tests {
         std::fs::remove_dir(&own).unwrap();
         std::os::unix::fs::symlink("/tmp", &own).unwrap();
         assert!(volume_trash(dir.path()).is_err());
+        // 다른 사용자가 미리 만들어 둔 폴더 (주인을 바꾸려면 관리자 권한이 필요하다)
+        std::fs::remove_file(&own).unwrap();
+        std::fs::create_dir(&own).unwrap();
+        std::fs::set_permissions(&own, PermissionsExt::from_mode(0o777)).unwrap();
+        if std::os::unix::fs::chown(&own, Some(uid + 1), None).is_ok() {
+            assert!(volume_trash(dir.path()).is_err());
+        }
     }
 }

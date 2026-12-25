@@ -48,13 +48,7 @@ pub fn extension(encoded: &str) -> String {
 }
 
 /// Windows와 NAS의 휴지통. 앞에 점이 없어서 숨김 파일로 걸러지지 않는다.
-const OTHER_TRASH: &[&str] = &[
-    "$recycle.bin",
-    "recycler",
-    "recycled",
-    "#recycle",
-    "@recycle",
-];
+const OTHER_TRASH: &[&str] = &["$recycle.bin", "#recycle", "@recycle"];
 
 /// 휴지통 안의 파일인지. 이런 파일은 비교 대상에서 뺀다.
 pub fn in_trash(encoded: &str) -> bool {
@@ -141,6 +135,6 @@ mod tests {
         assert!(!in_trash("/home/x/Trash/a"));
         assert!(in_trash("/Volumes/USB/$RECYCLE.BIN/S-1/$RAB12.jpg"));
         assert!(in_trash("/volume1/사진/#recycle/a.jpg"));
-        assert!(!in_trash("/home/x/recycled paper/a.jpg"));
+        assert!(!in_trash("/home/x/Recycled/a.jpg"));
     }
 }

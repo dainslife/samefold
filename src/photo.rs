@@ -8,6 +8,7 @@ use exif::{In, Tag, Value};
 
 use crate::db::{FileRow, FileState, Photo};
 use crate::format;
+use crate::similar::guarded;
 
 /// 촬영 시각이 남아 있음
 pub const TIME: u8 = 1;
@@ -21,7 +22,16 @@ const MAX_EXIF_BYTES: u64 = 128 << 20;
 
 /// 형식·해상도·촬영 정보를 읽는다. `size`는 이미 아는 해상도.
 pub fn inspect(path: &Path, size: Option<[u32; 2]>) -> Photo {
-    let exif = read_exif(path);
+    inspect_with(path, size, read_exif)
+}
+
+fn inspect_with(
+    path: &Path,
+    size: Option<[u32; 2]>,
+    read_exif: impl FnOnce(&Path) -> Option<exif::Exif>,
+) -> Photo {
+    // 촬영 정보가 망가졌어도 해상도와 형식은 잃지 않는다.
+    let exif = guarded(|| read_exif(path)).flatten();
     let has = |tag| {
         exif.as_ref()
             .and_then(|e| e.get_field(tag, In::PRIMARY))
@@ -238,5 +248,17 @@ mod tests {
             details,
             distance: 0,
         }
+    }
+
+    #[test]
+    fn broken_details_do_not_lose_the_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbImage::new(6, 4).save(&path).unwrap();
+        let photo = inspect_with(&path, Some([6, 4]), |_| panic!("EXIF 오류"));
+        assert_eq!(
+            (photo.pixels(), photo.lossless, photo.details),
+            (24, true, 0)
+        );
     }
 }

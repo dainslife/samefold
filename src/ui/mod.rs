@@ -306,6 +306,7 @@ impl App {
         self.notify(text);
         if let Some(notice) = &mut self.notice {
             notice.undo = done.run.filter(|_| done.files > 0);
+            notice.error = done.stopped.is_some();
         }
     }
 

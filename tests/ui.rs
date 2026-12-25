@@ -394,3 +394,33 @@ fn similar_images_are_chosen_by_hand() {
     let gone = [left("가.jpg"), left("나.jpg")];
     assert!(left("가.png") && left("나.png") && gone.contains(&true) && gone.contains(&false));
 }
+
+struct LosesHistory(falclone::trash::FolderTrash, std::path::PathBuf);
+impl falclone::trash::Trash for LosesHistory {
+    fn trash(&self, path: &std::path::Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+        let place = self.0.trash(path)?;
+        rusqlite::Connection::open(&self.1)?.execute_batch("DROP TABLE item")?;
+        Ok(place)
+    }
+}
+
+/// 도중에 멈춘 이유는 저절로 사라지지 않고, 옮긴 파일 수도 맞게 나온다.
+#[test]
+fn a_run_that_breaks_midway_stays_on_screen() {
+    let f = sample();
+    let mut h = open(&f);
+    let trash = falclone::trash::FolderTrash(f.root().join("휴지통"));
+    let history = f.root().join("data/history.sqlite");
+    app(&mut h).trash = std::sync::Arc::new(LosesHistory(trash, history));
+    press(&mut h, Key::Num1);
+    h.get_by_label("휴지통으로 보내기…").click();
+    h.step();
+    settle(&mut h);
+    h.get_by_label("2개 파일을 휴지통으로 보내기").click();
+    h.step();
+    settle(&mut h);
+    h.get_by_label_contains("1개(5.0 KB)를 휴지통으로 보냈습니다. 오류로 멈췄습니다");
+    std::thread::sleep(Duration::from_secs(7));
+    h.run_steps(2);
+    h.get_by_label_contains("오류로 멈췄습니다");
+}

@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::db::{self, Baseline, Cancelled};
 use crate::jobs::{JobState, Unit};
+use crate::paths;
 
 pub const FCLONES_VERSION: &str = "0.35.0";
 pub(crate) const MAX_WARNINGS: usize = 1000;
@@ -129,6 +130,9 @@ pub fn run(fclones: &Path, options: &Options, target: &Path, state: &JobState) -
             .with_context(|| format!("폴더를 읽을 수 없음: {}", root.display()))?;
         // fclones는 직접 고른 폴더라도 이름이 점으로 시작하면 말없이 건너뛴다.
         let real = root.canonicalize()?;
+        if paths::in_trash(&paths::encode(&real)) {
+            bail!("휴지통 안은 스캔하지 않습니다: {}", root.display());
+        }
         let name = real.file_name().unwrap_or_default();
         if !options.hidden && name.as_encoded_bytes().starts_with(b".") {
             bail!(

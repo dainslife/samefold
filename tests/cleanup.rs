@@ -470,6 +470,7 @@ fn a_run_that_breaks_midway_still_reports_what_it_moved() {
     let progress = Progress::default();
     let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
     assert!(done.run.is_some() && done.stopped.is_some());
+    assert_eq!(done.files, 1, "기록에 실패한 파일도 옮긴 것으로 센다");
     assert!(s.exists("c/1"), "기록하지 못하면 더 옮기지 않는다");
 }
 

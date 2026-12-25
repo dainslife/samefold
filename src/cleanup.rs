@@ -186,15 +186,16 @@ pub fn execute(
                         out.cancelled = true;
                         break;
                     }
+                    // 이미 옮겼으므로, 아래의 기록이 실패해도 보낸 것으로 센다.
+                    group.1[index].state = FileState::Trashed;
+                    out.files += 1;
+                    out.bytes += file.size;
                     if place.is_none() {
                         unknown.push((item, checked.path));
                     }
                     let place = place.map(|p| paths::encode(&p));
                     history.finish_item(item, ItemState::Trashed, place.as_deref(), None)?;
                     db.set_state(file.id, group_id, FileState::Trashed)?;
-                    group.1[index].state = FileState::Trashed;
-                    out.files += 1;
-                    out.bytes += file.size;
                 }
             }
             progress.done.fetch_add(1, Ordering::Relaxed);

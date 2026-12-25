@@ -520,7 +520,7 @@ struct Read {
 }
 
 /// 망가진 파일 하나 때문에 디코더가 중단되어도 스캔은 계속한다.
-fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 
@@ -568,8 +568,7 @@ fn describe(
         };
         let known = (*size != [0, 0]).then_some(*size);
         let mut photo = paths::decode(&todo.path)
-            .ok()
-            .and_then(|path| guarded(|| photo::inspect(&path, known)))
+            .map(|path| photo::inspect(&path, known))
             .unwrap_or_default();
         photo.distance = *bits;
         NewPhoto {
@@ -766,7 +765,6 @@ mod tests {
             mtime: 0,
         };
         assert!(read_with(&todo, |_| panic!("디코더 오류")).is_err());
-        assert_eq!(guarded(|| -> u8 { panic!("EXIF 오류") }), None);
     }
 
     #[test]

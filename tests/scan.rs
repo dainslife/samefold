@@ -188,7 +188,7 @@ fn a_hidden_root_is_an_error_not_an_empty_result() {
 #[test]
 fn recycle_bins_of_other_systems_are_left_out() {
     let mut f = Fixture::new();
-    let bins = ["$RECYCLE.BIN/S-1-5-21", "#recycle", "@Recycle", "RECYCLER"];
+    let bins = ["$RECYCLE.BIN/S-1-5-21", "#recycle", "@Recycle"];
     let paths: Vec<_> = bins
         .iter()
         .map(|b| format!("디스크/{b}/사진.jpg"))
@@ -198,8 +198,11 @@ fn recycle_bins_of_other_systems_are_left_out() {
     f.group("사진", &files);
     // 가져온 보고서에서도, 직접 스캔해도 진짜 파일의 짝으로 나오지 않는다.
     assert!(f.import().list(&Filter::default()).unwrap().is_empty());
-    let Some(program) = fclones() else { return };
     let target = f.root().join("s.falclone");
+    let inside = options(&f, &["디스크/#recycle"]);
+    let error = wait(&job("/bin/false".into(), inside, target.clone())).unwrap_err();
+    assert!(error.to_string().contains("휴지통"), "{error}");
+    let Some(program) = fclones() else { return };
     wait(&job(program, options(&f, &["디스크"]), target.clone())).unwrap();
     let db = Db::open(&target).unwrap();
     assert!(db.list(&Filter::default()).unwrap().is_empty());
