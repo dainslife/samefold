@@ -1,6 +1,7 @@
 //! 화면 전체. 부품은 [`Action`]을 돌려주고, 실제 처리는 [`App`]이 한곳에서 한다.
 
 mod detail;
+mod dialogs;
 pub mod fonts;
 mod home;
 mod list;
@@ -12,20 +13,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use eframe::egui::{self, CentralPanel, Context, Key, Modifiers, Panel, RichText, Ui};
 
+use dialogs::Dialog;
 pub use session::{Detail, Session};
+use widgets::ListState;
 
 use crate::db::{self, Baseline, Cancelled, EXTENSION};
 use crate::jobs::{Job, JobState, Unit};
 use crate::previews::Previews;
 use crate::safety::Protection;
+use crate::scan;
 use crate::settings::{self, Settings};
 use crate::{format, paths};
 
 /// 화면이 요청하는 일
 pub enum Action {
+    PickRoots,
+    StartScan,
+    ShowWarnings,
+    CloseDialog,
     PickOpen,
     Open(PathBuf),
     PickSaveAs,
@@ -45,6 +53,7 @@ pub enum Action {
 /// 다른 스레드에서 끝난 일의 결과
 enum Outcome {
     Opened(PathBuf),
+    Scanned(PathBuf, scan::Warnings),
     Saved(PathBuf),
 }
 
@@ -61,6 +70,7 @@ pub struct App {
     previews: Previews,
     protection: Protection,
     job: Option<Job<Outcome>>,
+    dialog: Option<Dialog>,
     notice: Option<Notice>,
 }
 
@@ -80,7 +90,19 @@ impl App {
             data_dir,
             session: None,
             job: None,
+            dialog: None,
             notice: None,
+        }
+    }
+
+    /// 창을 닫을 때: 하던 일을 멈추고 끝나기를 기다린다. fclones를 남기거나
+    /// 휴지통으로 옮기는 도중에 끊기지 않게 한다.
+    pub fn stop(&mut self) {
+        let Some(job) = self.job.take() else { return };
+        job.cancel();
+        let start = Instant::now();
+        while job.poll().is_none() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -105,6 +127,38 @@ impl App {
         });
     }
 
+    /// 끌어다 놓거나 고른 폴더를 스캔 목록에 더한다.
+    pub fn add_root(&mut self, folder: PathBuf) {
+        if !self.settings.roots.contains(&folder) {
+            self.settings.roots.push(folder);
+        }
+    }
+
+    pub fn start_scan(&mut self, ctx: &Context) -> Result<()> {
+        self.settings.save(&self.data_dir)?;
+        let options = scan::Options {
+            roots: self.settings.roots.clone(),
+            min_size: format::parse_bytes(&self.settings.min_size)
+                .context("최소 크기를 읽을 수 없음")?,
+            hidden: self.settings.hidden,
+        };
+        let target = settings::new_scan_path(&self.data_dir);
+        self.start(ctx, "스캔 중", move |state| {
+            let fclones = scan::find_fclones()?;
+            let warnings = scan::run(&fclones, &options, &target, state)?;
+            Ok(Outcome::Scanned(target, warnings))
+        });
+        Ok(())
+    }
+
+    fn open_session(&mut self, ctx: &Context, path: &Path) -> Result<()> {
+        self.session = Some(Session::open(path)?);
+        // 묶음 번호의 뜻이 달라지므로 새로 시작한다.
+        self.previews = Previews::new(ctx);
+        self.settings.add_recent(path);
+        self.settings.save(&self.data_dir)
+    }
+
     fn start(
         &mut self,
         ctx: &Context,
@@ -119,12 +173,15 @@ impl App {
     fn finish(&mut self, ctx: &Context, result: Result<Outcome>) {
         let result = result.and_then(|outcome| {
             match outcome {
-                Outcome::Opened(path) => {
-                    self.session = Some(Session::open(&path)?);
-                    // 묶음 번호의 뜻이 달라지므로 새로 시작한다.
-                    self.previews = Previews::new(ctx);
-                    self.settings.add_recent(&path);
-                    self.settings.save(&self.data_dir)?;
+                Outcome::Opened(path) => self.open_session(ctx, &path)?,
+                Outcome::Scanned(path, warnings) => {
+                    self.open_session(ctx, &path)?;
+                    if warnings.count > 0 {
+                        let count = format::count(warnings.count as u64);
+                        self.notify(format!(
+                            "스캔을 마쳤습니다. 읽지 못한 항목이 {count}개 있습니다."
+                        ));
+                    }
                 }
                 Outcome::Saved(path) => {
                     self.settings.add_recent(&path);
@@ -162,6 +219,24 @@ impl App {
 
     fn handle(&mut self, ctx: &Context, action: Action) {
         let result = match action {
+            Action::PickRoots => {
+                for folder in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
+                    self.add_root(folder);
+                }
+                self.settings.save(&self.data_dir)
+            }
+            Action::StartScan => self.start_scan(ctx),
+            Action::ShowWarnings => self.with_session(|s| s.warnings()).map(|(count, lines)| {
+                self.dialog = Some(Dialog::Warnings {
+                    count,
+                    lines,
+                    list: ListState::default(),
+                });
+            }),
+            Action::CloseDialog => {
+                self.dialog = None;
+                Ok(())
+            }
             Action::PickOpen => {
                 let dialog = rfd::FileDialog::new()
                     .add_filter("Samefold 결과, fclones JSON", &[EXTENSION, "json"]);
@@ -219,8 +294,11 @@ impl App {
         self.report(result);
     }
 
-    fn with_session(&mut self, work: impl FnOnce(&mut Session) -> Result<()>) -> Result<()> {
-        self.session.as_mut().map_or(Ok(()), work)
+    fn with_session<T: Default>(
+        &mut self,
+        work: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
+        self.session.as_mut().map_or(Ok(T::default()), work)
     }
 
     fn pick_save_as(&mut self, ctx: &Context) {
@@ -253,7 +331,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &Context, actions: &mut Vec<Action>) {
-        if self.busy() {
+        if self.busy() || self.dialog.is_some() {
             return;
         }
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
@@ -333,6 +411,8 @@ impl App {
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if file.path().is_file() {
                 actions.push(Action::Open(file.path().to_owned()));
+            } else if self.session.is_none() {
+                self.add_root(file.path().to_owned());
             }
         }
         self.previews.poll(&ctx);
@@ -361,6 +441,9 @@ impl App {
             });
         } else {
             CentralPanel::default().show(ui, |ui| home::show(ui, &mut self.settings, &mut actions));
+        }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.show(&ctx, &mut actions);
         }
         self.job_dialog(&ctx);
 
@@ -463,6 +546,15 @@ fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
             ui.weak(format!("(제외 {}개)", format::count(totals.skipped_files)))
                 .on_hover_text("없어졌거나, 읽을 수 없거나, 스캔 뒤에 바뀐 파일입니다.");
         }
+        if session.warning_count > 0 {
+            let text = format!(
+                "읽지 못한 항목 {}개",
+                format::count(session.warning_count as u64)
+            );
+            if ui.link(text).clicked() {
+                actions.push(Action::ShowWarnings);
+            }
+        }
     });
     ui.add_space(4.0);
 }
@@ -470,5 +562,10 @@ fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop();
+        let _ = self.settings.save(&self.data_dir);
     }
 }

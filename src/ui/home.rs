@@ -1,16 +1,57 @@
-//! 첫 화면
+//! 첫 화면: 새 스캔과 이전 결과
 
-use eframe::egui::{RichText, Ui};
+use std::path::PathBuf;
+
+use eframe::egui::{Button, RichText, ScrollArea, TextEdit, Ui, Vec2};
 
 use super::Action;
+use crate::format;
 use crate::settings::Settings;
 
 pub fn show(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
-    ui.add_space(24.0);
-    ui.label(RichText::new("Samefold").size(28.0).strong());
-    ui.label("중복 파일을 나란히 보고, 남길 것을 고르고, 나머지는 휴지통으로 보냅니다.");
-    ui.add_space(16.0);
-    open_section(ui, settings, actions);
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.add_space(20.0);
+        ui.label(RichText::new("Samefold").size(28.0).strong());
+        ui.label("중복 파일을 나란히 보고, 남길 것을 고르고, 나머지는 휴지통으로 보냅니다.");
+        ui.add_space(20.0);
+        scan_section(ui, settings, actions);
+        ui.add_space(24.0);
+        open_section(ui, settings, actions);
+    });
+}
+
+fn scan_section(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
+    ui.heading("새 스캔");
+    folder_list(
+        ui,
+        &mut settings.roots,
+        "비교할 폴더를 추가하거나 창에 끌어다 놓으세요.",
+    );
+    if ui.button("폴더 추가…").clicked() {
+        actions.push(Action::PickRoots);
+    }
+    ui.add_space(8.0);
+    let min_size = format::parse_bytes(&settings.min_size);
+    ui.horizontal(|ui| {
+        let label = ui.label("최소 크기");
+        ui.add(TextEdit::singleline(&mut settings.min_size).desired_width(90.0))
+            .labelled_by(label.id)
+            .on_hover_text("예: 0, 500KB, 1MB, 2GB");
+        if min_size.is_none() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "크기를 읽을 수 없습니다. 예: 1MB",
+            );
+        }
+        ui.add_space(12.0);
+        ui.checkbox(&mut settings.hidden, "숨김 파일 포함");
+    });
+    ui.add_space(8.0);
+    let ready = min_size.is_some() && !settings.roots.is_empty();
+    let start = Button::new(RichText::new("스캔 시작").strong()).min_size(Vec2::new(140.0, 34.0));
+    if ui.add_enabled(ready, start).clicked() {
+        actions.push(Action::StartScan);
+    }
 }
 
 fn open_section(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
@@ -32,4 +73,21 @@ fn open_section(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
             actions.push(Action::Open(path.clone()));
         }
     }
+}
+
+/// 폴더 목록과 "빼기" 단추. 바뀌었으면 true.
+pub fn folder_list(ui: &mut Ui, folders: &mut Vec<PathBuf>, empty: &str) -> bool {
+    if folders.is_empty() {
+        ui.weak(empty);
+    }
+    let mut remove = None;
+    for (n, folder) in folders.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.small_button("빼기").clicked() {
+                remove = Some(n);
+            }
+            ui.label(crate::paths::display(&crate::paths::encode(folder)));
+        });
+    }
+    remove.map(|n| folders.remove(n)).is_some()
 }

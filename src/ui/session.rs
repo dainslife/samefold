@@ -36,6 +36,8 @@ pub struct Session {
     pub focus_search: bool,
     /// 비교 화면의 한 줄에 놓인 카드 수
     pub columns: usize,
+    /// 스캔할 때 읽지 못한 항목 수
+    pub warning_count: usize,
     groups: RowCache<GroupRow>,
 }
 
@@ -58,6 +60,10 @@ impl Session {
             detail_state: ListState::default(),
             focus_search: false,
             columns: 1,
+            warning_count: db
+                .meta("warning_count")?
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0),
             groups: RowCache::new(512),
             db,
         };
@@ -65,6 +71,14 @@ impl Session {
             session.select(0)?;
         }
         Ok(session)
+    }
+
+    pub fn warnings(&self) -> Result<(usize, Vec<String>)> {
+        let lines = self.db.meta("warnings")?.unwrap_or_default();
+        Ok((
+            self.warning_count,
+            lines.lines().map(str::to_owned).collect(),
+        ))
     }
 
     pub fn listing(&self) -> bool {
