@@ -133,7 +133,7 @@ fn failed_or_cancelled_import_leaves_nothing() {
     assert!(error.is::<db::Cancelled>());
     assert!(!target.exists());
 
-    let text = std::fs::read_to_string(&report).unwrap();
+    let text = std::fs::read(&report).unwrap();
     std::fs::write(&report, &text[..text.len() / 2]).unwrap();
     assert!(db::import(&report, &target, Baseline::ReportTime, &Progress::default()).is_err());
     assert!(!target.exists());

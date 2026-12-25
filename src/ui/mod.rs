@@ -91,7 +91,7 @@ pub struct App {
     pub settings: Settings,
     pub session: Option<Session>,
     previews: Previews,
-    protection: Protection,
+    pub protection: Protection,
     pub trash: Arc<dyn Trash>,
     history: Option<History>,
     job: Option<Job<Outcome>>,

@@ -6,6 +6,7 @@ use common::Fixture;
 use eframe::egui::{Key, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use falclone::safety::Protection;
 use falclone::ui::App;
 
 /// 창 없이 앱을 돌린다.
@@ -17,8 +18,13 @@ fn harness(f: &Fixture) -> Harness<'static, Option<App>> {
         .build_ui_state(
             move |ui, app: &mut Option<App>| {
                 let ctx = ui.ctx().clone();
-                app.get_or_insert_with(|| App::new(&ctx, data.clone()))
-                    .draw(ui);
+                app.get_or_insert_with(|| {
+                    let mut app = App::new(&ctx, data.clone());
+                    // macOS의 임시 폴더는 보호하는 시스템 폴더(/private) 안에 있다.
+                    app.protection = Protection::only(&[]);
+                    app
+                })
+                .draw(ui);
             },
             None,
         )
@@ -216,4 +222,14 @@ fn shortcuts_are_off_while_a_dialog_is_open() {
     press(&mut h, Key::ArrowDown);
     assert_eq!(keeps(&mut h), [false; 3]);
     assert_eq!(app(&mut h).session.as_ref().unwrap().selected, Some(0));
+}
+
+#[test]
+fn protected_files_cannot_be_chosen() {
+    let f = sample();
+    let mut h = open(&f);
+    app(&mut h).protection = Protection::only(&[f.root().join("a")]);
+    press(&mut h, Key::Num1);
+    press(&mut h, Key::Num2);
+    assert_eq!(keeps(&mut h), [false, true, false]);
 }
