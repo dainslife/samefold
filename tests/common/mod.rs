@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use samefold::db::{self, Baseline, Db, Progress};
-use samefold::paths;
+use falclone::db::{self, Baseline, Db, Progress};
+use falclone::paths;
 use tempfile::TempDir;
 
 /// 임시 폴더 안에 중복 파일과 fclones 형식 보고서를 만든다.
@@ -62,7 +62,7 @@ impl Fixture {
     pub fn import(&self) -> Db {
         db::import(
             &self.report(),
-            &self.root().join("scan.samefold"),
+            &self.root().join("scan.falclone"),
             Baseline::ReportTime,
             &Progress::default(),
         )

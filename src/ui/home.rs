@@ -11,7 +11,8 @@ use crate::settings::Settings;
 pub fn show(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.add_space(20.0);
-        ui.label(RichText::new("Samefold").size(28.0).strong());
+        ui.label(RichText::new("Falclone").size(28.0).strong());
+        ui.weak("fclones GUI");
         ui.label("중복 파일을 나란히 보고, 남길 것을 고르고, 나머지는 휴지통으로 보냅니다.");
         ui.add_space(20.0);
         scan_section(ui, settings, actions);
@@ -67,7 +68,7 @@ fn open_section(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
     ui.heading("이전 결과");
     if ui
         .button("결과 파일 열기…")
-        .on_hover_text(".samefold 또는 fclones JSON")
+        .on_hover_text(".falclone 또는 fclones JSON")
         .clicked()
     {
         actions.push(Action::PickOpen);

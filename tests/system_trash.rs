@@ -6,11 +6,11 @@
 mod common;
 
 use common::Fixture;
-use samefold::cleanup;
-use samefold::db::Progress;
-use samefold::history::{History, ItemState};
-use samefold::safety::Protection;
-use samefold::trash::SystemTrash;
+use falclone::cleanup;
+use falclone::db::Progress;
+use falclone::history::{History, ItemState};
+use falclone::safety::Protection;
+use falclone::trash::SystemTrash;
 
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "사용자의 휴지통을 쓰므로 CI에서만")]
@@ -43,9 +43,9 @@ fn trashes_and_restores_with_the_system_trash() {
     for id in &items {
         let item = history.item(*id).unwrap();
         assert_eq!(item.state, ItemState::Trashed);
-        let place = samefold::paths::decode(&item.trash_path.expect("휴지통 경로")).unwrap();
+        let place = falclone::paths::decode(&item.trash_path.expect("휴지통 경로")).unwrap();
         assert!(place.exists(), "{}", place.display());
-        assert!(!samefold::paths::decode(&item.original).unwrap().exists());
+        assert!(!falclone::paths::decode(&item.original).unwrap().exists());
     }
     let back = cleanup::restore(&history, &SystemTrash, &items, &progress).unwrap();
     assert_eq!((back.files, back.failed), (2, 0), "{:?}", back.errors);

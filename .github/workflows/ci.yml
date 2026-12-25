@@ -15,7 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   FCLONES_VERSION: 0.35.0
-  SAMEFOLD_REQUIRE_FCLONES: 1
+  FALCLONE_REQUIRE_FCLONES: 1
 
 jobs:
   test:
@@ -64,8 +64,8 @@ jobs:
       - run: scripts/bundle_macos.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: Samefold-macos-universal
-          path: dist/Samefold-macos-universal.zip
+          name: Falclone-macos-universal
+          path: dist/Falclone-macos-universal.zip
           if-no-files-found: error
       - name: 앱을 실제로 열어 화면 찍기
         run: |
@@ -73,14 +73,14 @@ jobs:
           cp assets/icon.png "$RUNNER_TEMP/demo/가/아이콘.png"
           cp assets/icon.png "$RUNNER_TEMP/demo/나/아이콘 사본.png"
           sleep 2
-          dist/Samefold.app/Contents/MacOS/fclones group --format json \
+          dist/Falclone.app/Contents/MacOS/fclones group --format json \
             --output "$RUNNER_TEMP/report.json" -- "$RUNNER_TEMP/demo"
-          SAMEFOLD_DATA_DIR="$RUNNER_TEMP/data" \
-            dist/Samefold.app/Contents/MacOS/samefold "$RUNNER_TEMP/report.json" & app=$!
+          FALCLONE_DATA_DIR="$RUNNER_TEMP/data" \
+            dist/Falclone.app/Contents/MacOS/falclone "$RUNNER_TEMP/report.json" & app=$!
           sleep 12
           kill -0 $app
           screencapture -x "$RUNNER_TEMP/screen.png" || true
-          ls "$RUNNER_TEMP/data/scans"/*.samefold
+          ls "$RUNNER_TEMP/data/scans"/*.falclone
           kill $app
       - uses: actions/upload-artifact@v7
         with:

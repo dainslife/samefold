@@ -1,4 +1,4 @@
-//! 스캔 결과 하나 = SQLite 파일 하나(`.samefold`).
+//! 스캔 결과 하나 = SQLite 파일 하나(`.falclone`).
 
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
@@ -15,8 +15,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::paths;
 use crate::report::{self, CountingReader, Event};
 
-pub const EXTENSION: &str = "samefold";
-const APPLICATION_ID: i64 = 0x5346_4c44; // "SFLD"
+pub const EXTENSION: &str = "falclone";
+const APPLICATION_ID: i64 = 0x464c_434e; // "FLCN"
 const SCHEMA_VERSION: i64 = 1;
 /// 이만큼 모일 때마다 파일 정보를 읽고 저장한다. 메모리 사용량의 상한이 된다.
 const BATCH_FILES: usize = 4096;
@@ -30,7 +30,7 @@ pub enum FileState {
     Missing = 1,
     /// 스캔 뒤(또는 도중) 크기나 수정일이 달라짐
     Changed = 2,
-    /// Samefold가 휴지통으로 보냄
+    /// Falclone이 휴지통으로 보냄
     Trashed = 3,
 }
 
@@ -198,7 +198,7 @@ impl Db {
         let id = pragma("application_id")
             .with_context(|| format!("결과 파일이 아님: {}", path.display()))?;
         if id != APPLICATION_ID {
-            bail!("Samefold 결과 파일이 아님: {}", path.display());
+            bail!("Falclone 결과 파일이 아님: {}", path.display());
         }
         let version = pragma("user_version")?;
         if version != SCHEMA_VERSION {

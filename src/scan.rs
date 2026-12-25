@@ -40,7 +40,7 @@ pub struct Warnings {
 
 /// 앱에 들어 있는 것 → `PATH` → 흔한 설치 위치 순서로 0.35.0을 찾는다.
 pub fn find_fclones() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("SAMEFOLD_FCLONES") {
+    if let Some(path) = std::env::var_os("FALCLONE_FCLONES") {
         let path = PathBuf::from(path);
         check_version(&path)?;
         return Ok(path);

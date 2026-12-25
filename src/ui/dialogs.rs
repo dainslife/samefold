@@ -96,7 +96,7 @@ fn warnings(ui: &mut Ui, count: usize, lines: &[String], list: &mut ListState) {
     if cfg!(target_os = "macos") {
         ui.label(
             "권한 문제라면 시스템 설정 > 개인정보 보호 및 보안 > 전체 디스크 접근 권한에서 \
-             Samefold를 켠 뒤 다시 스캔하세요.",
+             Falclone을 켠 뒤 다시 스캔하세요.",
         );
     }
     if count > lines.len() {

@@ -430,7 +430,7 @@ impl App {
             }
             Action::PickOpen => {
                 let dialog = rfd::FileDialog::new()
-                    .add_filter("Samefold 결과, fclones JSON", &[EXTENSION, "json"]);
+                    .add_filter("Falclone 결과, fclones JSON", &[EXTENSION, "json"]);
                 if let Some(path) = dialog.pick_file() {
                     self.open_path(ctx, &path);
                 }
@@ -502,7 +502,7 @@ impl App {
         let name = session.db.path().file_name().unwrap_or_default();
         let dialog = rfd::FileDialog::new()
             .set_file_name(name.to_string_lossy())
-            .add_filter("Samefold 결과", &[EXTENSION]);
+            .add_filter("Falclone 결과", &[EXTENSION]);
         let Some(mut target) = dialog.save_file() else {
             return;
         };

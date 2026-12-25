@@ -3,12 +3,12 @@
 use std::path::Path;
 use std::time::Instant;
 
-use samefold::db::{self, Baseline, Db, Filter, Progress};
+use falclone::db::{self, Baseline, Db, Filter, Progress};
 
 fn main() -> anyhow::Result<()> {
     let report = std::env::args().nth(1).expect("report.json 경로");
     let report = Path::new(&report);
-    let target = report.with_file_name(format!("bench-{}.samefold", std::process::id()));
+    let target = report.with_file_name(format!("bench-{}.falclone", std::process::id()));
     let time = |name: &str, start: Instant| println!("{name:<28}{:>9.1?}", start.elapsed());
 
     let start = Instant::now();

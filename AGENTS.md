@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Samefold: fclones 0.35.0으로 찾은 중복 파일을 나란히 비교하고, 남길 파일을 고른 뒤 나머지를 휴지통으로 보내는 GUI.
+Falclone(fclones GUI, 저장소 이름은 `samefold`): fclones 0.35.0으로 찾은 중복 파일을 나란히 비교하고, 남길 파일을 고른 뒤 나머지를 휴지통으로 보내는 GUI.
 주 대상은 macOS, 전부 Rust, MIT.
 
 ## 규칙

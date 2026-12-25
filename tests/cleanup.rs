@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use common::Fixture;
-use samefold::cleanup::{self, Executed};
-use samefold::db::{Db, FileState, Filter, Progress};
-use samefold::history::{History, ItemState};
-use samefold::rules::{Age, Rule};
-use samefold::safety::{Protection, Skip};
-use samefold::trash::{FolderTrash, Trash};
+use falclone::cleanup::{self, Executed};
+use falclone::db::{Db, FileState, Filter, Progress};
+use falclone::history::{History, ItemState};
+use falclone::rules::{Age, Rule};
+use falclone::safety::{Protection, Skip};
+use falclone::trash::{FolderTrash, Trash};
 
 struct Setup {
     f: Fixture,
@@ -88,7 +88,7 @@ fn trashes_everything_but_the_kept_and_restores() {
     let item = s.history.item(items[0]).unwrap();
     assert_eq!(
         item.original,
-        samefold::paths::encode(&s.f.root().join("a/1"))
+        falclone::paths::encode(&s.f.root().join("a/1"))
     );
     assert!(PathBuf::from(item.trash_path.unwrap()).exists());
 
@@ -150,9 +150,9 @@ fn hard_links_and_symlinked_folders_are_the_same_file() {
     std::fs::hard_link(root.join("원본/x"), root.join("하드/x")).unwrap();
     std::fs::remove_dir_all(root.join("심볼릭")).unwrap();
     std::os::unix::fs::symlink(root.join("원본"), root.join("심볼릭")).unwrap();
-    let target = root.join("s.samefold");
-    let baseline = samefold::db::Baseline::ReportTime;
-    let db = samefold::db::import(&report, &target, baseline, &Progress::default()).unwrap();
+    let target = root.join("s.falclone");
+    let baseline = falclone::db::Baseline::ReportTime;
+    let db = falclone::db::import(&report, &target, baseline, &Progress::default()).unwrap();
     let files = db.files(4).unwrap();
     db.keep_only(4, &[files[0].id]).unwrap();
     let plan = cleanup::plan(&db, &open(), &Progress::default()).unwrap();

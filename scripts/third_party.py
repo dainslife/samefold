@@ -37,7 +37,7 @@ def main():
     found = {}
     for manifest in manifests:
         for package in packages(manifest, target):
-            if package["name"] != "samefold":
+            if package["name"] != "falclone":
                 found[(package["name"], package["version"])] = package
     texts, listing = {}, []
     for (name, version), package in sorted(found.items()):
@@ -51,7 +51,7 @@ def main():
             if path.is_file() and path.name.lower().startswith(NAMES):
                 text = path.read_text(encoding="utf-8", errors="replace").strip()
                 texts.setdefault(text, []).append(label)
-    lines = ["Samefold에 들어 있는 오픈 소스 소프트웨어", "", *listing]
+    lines = ["Falclone에 들어 있는 오픈 소스 소프트웨어", "", *listing]
     for text, users in texts.items():
         lines += ["", "=" * 78, ", ".join(users), "=" * 78, "", text]
     pathlib.Path(output).write_text("\n".join(lines) + "\n", encoding="utf-8")

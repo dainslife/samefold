@@ -1,5 +1,5 @@
 //! fclones 0.35.0이 있어야 하는 테스트는, 없으면 알리고 건너뛴다.
-//! CI에서는 `SAMEFOLD_REQUIRE_FCLONES=1`로 반드시 실행한다.
+//! CI에서는 `FALCLONE_REQUIRE_FCLONES=1`로 반드시 실행한다.
 
 mod common;
 
@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use common::Fixture;
 use eframe::egui::Context;
-use samefold::db::{Cancelled, Db, Filter};
-use samefold::jobs::Job;
-use samefold::scan::{self, Options, Warnings};
+use falclone::db::{Cancelled, Db, Filter};
+use falclone::jobs::Job;
+use falclone::scan::{self, Options, Warnings};
 
 fn fclones() -> Option<PathBuf> {
     match scan::find_fclones() {
         Ok(path) => Some(path),
-        Err(error) if std::env::var_os("SAMEFOLD_REQUIRE_FCLONES").is_some() => panic!("{error}"),
+        Err(error) if std::env::var_os("FALCLONE_REQUIRE_FCLONES").is_some() => panic!("{error}"),
         Err(error) => {
             eprintln!("건너뜀: {error}");
             None
@@ -66,7 +66,7 @@ fn sample() -> Fixture {
 fn scans_real_folders() {
     let Some(program) = fclones() else { return };
     let f = sample();
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     // 겹치는 폴더를 줘도 같은 파일을 두 번 세지 않는다.
     let mut o = options(&f, &["a", "b", "b/../b"]);
     wait(&job(program.clone(), o.clone(), target.clone())).unwrap();
@@ -78,7 +78,7 @@ fn scans_real_folders() {
     assert!(!target.with_extension("json.tmp").exists());
 
     o.hidden = true;
-    let target = f.root().join("hidden.samefold");
+    let target = f.root().join("hidden.falclone");
     wait(&job(program, o, target.clone())).unwrap();
     let db = Db::open(&target).unwrap();
     // 숨김 파일은 늘지만 휴지통 안의 파일은 여전히 빠진다.
@@ -105,7 +105,7 @@ fn cancel_kills_fclones_and_leaves_nothing() {
             pid.display()
         ),
     );
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     let job = job(program, options(&f, &["a"]), target.clone());
     let start = Instant::now();
     while job.state.progress.done.load(Ordering::Relaxed) != 42 {
@@ -131,7 +131,7 @@ fn cancel_kills_fclones_and_leaves_nothing() {
 #[test]
 fn reports_failures_and_warnings() {
     let f = sample();
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     let program = script(
         &f,
         "echo '[2026-12-25 12:00:00.000] fclones: error: 망했음' >&2; exit 1",
@@ -159,7 +159,7 @@ fn reports_failures_and_warnings() {
     let error = wait(&job(
         "/bin/true".into(),
         missing,
-        f.root().join("t.samefold"),
+        f.root().join("t.falclone"),
     ))
     .unwrap_err();
     assert!(error.to_string().contains("폴더를 읽을 수 없음"));

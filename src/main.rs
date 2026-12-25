@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 
 use eframe::egui;
-use samefold::settings;
-use samefold::ui::App;
+use falclone::settings;
+use falclone::ui::App;
 
 fn main() -> anyhow::Result<()> {
     let argument = std::env::args_os().nth(1);
     if argument.as_ref().is_some_and(|a| a == "--version") {
-        println!("samefold {}", env!("CARGO_PKG_VERSION"));
+        println!("falclone {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let data_dir = settings::data_dir()?;
@@ -17,8 +17,8 @@ fn main() -> anyhow::Result<()> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Samefold")
-            .with_app_id("samefold")
+            .with_title("Falclone")
+            .with_app_id("falclone")
             .with_icon(icon)
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([820.0, 520.0])
@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Samefold",
+        "Falclone",
         options,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, data_dir);

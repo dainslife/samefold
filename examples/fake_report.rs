@@ -43,7 +43,7 @@ fn main() -> anyhow::Result<()> {
     for g in 0..groups {
         let files: Vec<_> = paths(&dir, g, &exts)
             .iter()
-            .map(|p| samefold::paths::encode(p))
+            .map(|p| falclone::paths::encode(p))
             .collect();
         let group = serde_json::json!({
             "file_len": size(groups, g), "file_hash": format!("{g:032x}"), "files": files });

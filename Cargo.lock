@@ -659,6 +659,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "falclone"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "eframe",
+ "egui_kittest",
+ "image",
+ "memmap2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "rfd",
+ "rusqlite",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "stfu8",
+ "tempfile",
+ "trash",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2176,30 +2200,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "samefold"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "eframe",
- "egui_kittest",
- "image",
- "memmap2",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "rfd",
- "rusqlite",
- "rustix 1.1.7",
- "serde",
- "serde_json",
- "stfu8",
- "tempfile",
- "trash",
- "unicode-normalization",
-]
 
 [[package]]
 name = "scoped-tls"

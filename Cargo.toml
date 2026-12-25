@@ -1,13 +1,13 @@
 [package]
-name = "samefold"
+name = "falclone"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "Compare duplicate files side by side and move the extras to the Trash (GUI for fclones)"
+description = "A GUI for fclones: compare duplicate files side by side and move the extras to the Trash"
 repository = "https://github.com/dainslife/samefold"
 publish = false
-default-run = "samefold"
+default-run = "falclone"
 
 [lib]
 doctest = false

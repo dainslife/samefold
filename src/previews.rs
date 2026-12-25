@@ -294,7 +294,7 @@ pub mod macos {
 
     pub fn thumbnail(path: &Path) -> Option<DynamicImage> {
         let dir = std::env::temp_dir().join(format!(
-            "samefold-preview-{}-{}",
+            "falclone-preview-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

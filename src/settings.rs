@@ -63,13 +63,13 @@ impl Settings {
     }
 }
 
-/// `SAMEFOLD_DATA_DIR`로 바꿀 수 있다.
+/// `FALCLONE_DATA_DIR`로 바꿀 수 있다.
 pub fn data_dir() -> Result<PathBuf> {
-    let dir = match std::env::var_os("SAMEFOLD_DATA_DIR") {
+    let dir = match std::env::var_os("FALCLONE_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => dirs::data_local_dir()
             .context("앱 데이터 폴더를 찾을 수 없음")?
-            .join("Samefold"),
+            .join("Falclone"),
     };
     std::fs::create_dir_all(dir.join("scans"))
         .with_context(|| format!("앱 데이터 폴더를 만들 수 없음: {}", dir.display()))?;

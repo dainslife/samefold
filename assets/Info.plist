@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Samefold</string>
-  <key>CFBundleDisplayName</key><string>Samefold</string>
-  <key>CFBundleIdentifier</key><string>io.github.dainslife.samefold</string>
-  <key>CFBundleExecutable</key><string>samefold</string>
-  <key>CFBundleIconFile</key><string>Samefold</string>
+  <key>CFBundleName</key><string>Falclone</string>
+  <key>CFBundleDisplayName</key><string>Falclone</string>
+  <key>CFBundleIdentifier</key><string>io.github.dainslife.falclone</string>
+  <key>CFBundleExecutable</key><string>falclone</string>
+  <key>CFBundleIconFile</key><string>Falclone</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
   <key>CFBundleVersion</key><string>@VERSION@</string>

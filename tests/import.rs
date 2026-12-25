@@ -3,7 +3,7 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use common::Fixture;
-use samefold::db::{self, Baseline, Db, Decision, FileState, Filter, Progress, Sort};
+use falclone::db::{self, Baseline, Db, Decision, FileState, Filter, Progress, Sort};
 
 fn sample() -> Fixture {
     let mut f = Fixture::new();
@@ -45,7 +45,7 @@ fn filters() {
         list(&|f| f.extensions = vec!["jpg".into(), "txt".into()]),
         [2, 1]
     );
-    let folder = samefold::paths::encode(&f.root().join("사진"));
+    let folder = falclone::paths::encode(&f.root().join("사진"));
     assert_eq!(list(&|f| f.folder = folder.clone()), [2]);
     assert_eq!(
         list(&|f| f.folder = folder[..folder.len() - 3].into()),
@@ -66,7 +66,7 @@ fn records_missing_and_changed_files() {
     std::fs::remove_file(f.root().join("a/1.txt")).unwrap();
     std::fs::write(f.root().join("b/1.txt"), "다른 크기").unwrap();
     common::set_age(&f.root().join("b/1.txt"), 2);
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     let db = db::import(&report, &target, Baseline::ReportTime, &Progress::default()).unwrap();
     let states: Vec<_> = db.files(1).unwrap().iter().map(|f| f.state).collect();
     assert_eq!(
@@ -80,7 +80,7 @@ fn records_missing_and_changed_files() {
 #[test]
 fn files_modified_after_scan_start_are_changed() {
     let f = sample();
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     let four_days_ago = (chrono::Utc::now() - chrono::Duration::days(4))
         .timestamp_nanos_opt()
         .unwrap();
@@ -104,7 +104,7 @@ fn keeps_save_and_reopen() {
     db.keep_only(1, &[files[1].id]).unwrap();
     db.set_keep(&files[2], true).unwrap();
     assert_eq!(db.group(1).unwrap().keeps, 2);
-    let copy = f.root().join("내 결과.samefold");
+    let copy = f.root().join("내 결과.falclone");
     db.save_as(&copy).unwrap();
     db.save_as(&copy).unwrap(); // 덮어쓰기
     drop(db);
@@ -124,7 +124,7 @@ fn keeps_save_and_reopen() {
 fn failed_or_cancelled_import_leaves_nothing() {
     let f = sample();
     let report = f.report();
-    let target = f.root().join("s.samefold");
+    let target = f.root().join("s.falclone");
     let progress = Progress::default();
     progress.cancel.store(true, Ordering::Relaxed);
     let error = db::import(&report, &target, Baseline::ReportTime, &progress)

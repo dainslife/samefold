@@ -1,9 +1,11 @@
-# Samefold
+# Falclone — a GUI for fclones
 
 중복 파일을 나란히 비교하고, 남길 파일을 고른 뒤, 나머지를 **휴지통으로만** 보내는 앱입니다.
 검색은 [fclones](https://github.com/pkolaczk/fclones) 0.35.0이 합니다. 주 대상은 macOS이고 Linux에서도 동작합니다.
 
-*Samefold is a GUI for fclones: compare duplicates side by side, choose what to keep, and move the rest to the Trash. The interface is in Korean.*
+fclones 제작자가 만든 공식 GUI [fclones-gui](https://github.com/pkolaczk/fclones-gui)는 따로 있습니다. Falclone은 그와 관계없는 비공식 프로젝트입니다.
+
+*Falclone is an unofficial GUI for fclones: compare duplicates side by side, choose what to keep, and move the rest to the Trash. The interface is in Korean.*
 
 ![비교 화면](docs/screenshot.png)
 
@@ -28,16 +30,16 @@
 ## 설치 (macOS 11 이상)
 
 아직 릴리스가 없습니다. [Actions](https://github.com/dainslife/samefold/actions)의 최근 실행에서
-`Samefold-macos-universal`을 내려받아 압축을 풀고 `Samefold.app`을 응용 프로그램 폴더로 옮기세요. fclones는 앱에 들어 있습니다.
+`Falclone-macos-universal`을 내려받아 압축을 풀고 `Falclone.app`을 응용 프로그램 폴더로 옮기세요. fclones는 앱에 들어 있습니다.
 
 서명하지 않은 앱이라 처음에는 macOS가 막습니다. 직접 받은 파일이 맞다면 터미널에서 격리 표시를 지우고 여세요.
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Samefold.app
+xattr -dr com.apple.quarantine /Applications/Falclone.app
 ```
 
 읽지 못한 항목이 있거나 되돌리기가 권한 때문에 실패하면
-시스템 설정 > 개인정보 보호 및 보안 > **전체 디스크 접근 권한**에서 Samefold를 켜세요.
+시스템 설정 > 개인정보 보호 및 보안 > **전체 디스크 접근 권한**에서 Falclone을 켜세요.
 
 ## 키보드
 
@@ -66,7 +68,7 @@ Rust 1.95 이상이 필요합니다.
 cargo install fclones --version 0.35.0 --locked
 cargo run --release
 cargo test                 # fclones가 없으면 스캔 테스트 하나는 건너뜁니다
-scripts/bundle_macos.sh    # macOS에서 dist/Samefold.app 만들기
+scripts/bundle_macos.sh    # macOS에서 dist/Falclone.app 만들기
 ```
 
 개발 규칙은 [AGENTS.md](AGENTS.md), 설계 결정은 [docs/decisions.md](docs/decisions.md)에 있습니다.
@@ -74,4 +76,4 @@ scripts/bundle_macos.sh    # macOS에서 dist/Samefold.app 만들기
 ## 라이선스
 
 MIT ([LICENSE](LICENSE)). 함께 배포하는 fclones도 MIT입니다([LICENSE-fclones](LICENSE-fclones), © 2020 Piotr Kołaczkowski).
-앱에 들어간 다른 라이브러리의 문구는 `Samefold.app/Contents/Resources/THIRD_PARTY_LICENSES.txt`에 있습니다.
+앱에 들어간 다른 라이브러리의 문구는 `Falclone.app/Contents/Resources/THIRD_PARTY_LICENSES.txt`에 있습니다.

@@ -1,11 +1,11 @@
-//! 화면 측정: `cargo run --release --example bench_ui -- <결과.samefold 또는 report.json>`
+//! 화면 측정: `cargo run --release --example bench_ui -- <결과.falclone 또는 report.json>`
 //! 창 없이 앱을 그리며 프레임마다 걸린 CPU 시간을 잰다(GPU로 보내는 시간은 빠짐).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, Vec2};
-use samefold::ui::App;
+use falclone::ui::App;
 
 struct Bench {
     ctx: egui::Context,
@@ -69,7 +69,7 @@ fn key(key: Key) -> Vec<Event> {
 
 fn main() -> anyhow::Result<()> {
     let path = PathBuf::from(std::env::args().nth(1).expect("결과 파일 경로"));
-    let data = std::env::temp_dir().join(format!("samefold-bench-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("falclone-bench-{}", std::process::id()));
     std::fs::create_dir_all(data.join("scans"))?;
     let ctx = egui::Context::default();
     let app = App::new(&ctx, data.clone());

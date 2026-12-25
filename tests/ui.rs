@@ -6,7 +6,7 @@ use common::Fixture;
 use eframe::egui::{Key, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use samefold::ui::App;
+use falclone::ui::App;
 
 /// 창 없이 앱을 돌린다.
 fn harness(f: &Fixture) -> Harness<'static, Option<App>> {
@@ -176,7 +176,7 @@ fn typing_in_search_does_not_trigger_shortcuts() {
 fn preview_trash_and_undo() {
     let f = sample();
     let mut h = open(&f);
-    app(&mut h).trash = std::sync::Arc::new(samefold::trash::FolderTrash(f.root().join("휴지통")));
+    app(&mut h).trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
     h.get_by_label("자동 고르기…").click();
     h.run_steps(3);
     h.get_by_label("지금 목록의 묶음 3개에 적용").click();
