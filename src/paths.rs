@@ -65,11 +65,31 @@ pub fn in_trash(encoded: &str) -> bool {
     }) || own_trash().iter().any(|folder| is_under(encoded, folder))
 }
 
+/// 휴지통이 아직 없어도 나중에 생길 실제 위치까지 안다.
+fn trash_of(data: &Path) -> Vec<String> {
+    let mut all = spellings(&data.join("Trash"));
+    if let Ok(real) = data.canonicalize() {
+        all.extend(spellings(&real.join("Trash")));
+    }
+    all
+}
+
+/// `PATH`와 `more`에서 프로그램을 찾는다. 상대 경로는 지금 폴더의 아무 파일이나 실행할 수 있어 뺀다.
+pub fn programs(name: &str, more: &[&str]) -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(more.iter().map(PathBuf::from))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .filter(|file| file.is_file())
+        .collect()
+}
+
 /// 이 컴퓨터의 홈 휴지통. `XDG_DATA_HOME`을 바꾸면 이름만으로는 알 수 없다.
 fn own_trash() -> &'static [String] {
     static FOLDER: OnceLock<Vec<String>> = OnceLock::new();
     FOLDER.get_or_init(|| match dirs::data_dir() {
-        Some(data) if cfg!(target_os = "linux") => spellings(&data.join("Trash")),
+        Some(data) if cfg!(target_os = "linux") => trash_of(&data),
         _ => vec![],
     })
 }
@@ -119,6 +139,23 @@ mod tests {
             assert_eq!(decode(&encode(&path)).unwrap(), path);
         }
         assert_eq!(encode(Path::new("/사진/바다.jpg")), "/사진/바다.jpg");
+    }
+
+    #[test]
+    fn knows_the_trash_behind_a_link_before_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("실제")).unwrap();
+        std::os::unix::fs::symlink(root.join("실제"), root.join("링크")).unwrap();
+        let all = trash_of(&root.join("링크"));
+        assert!(all.contains(&encode(&root.join("실제/Trash"))));
+    }
+
+    #[test]
+    fn programs_come_only_from_absolute_folders() {
+        assert!(programs("sh", &[]).iter().all(|p| p.is_absolute()));
+        assert!(!programs("sh", &["/bin"]).is_empty());
+        assert!(programs("Cargo.toml", &[".", ""]).is_empty());
     }
 
     #[test]

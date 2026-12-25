@@ -13,6 +13,8 @@ use crate::safety::{self, Checked, Protection, Skip};
 use crate::trash::{self, Trash};
 
 const MAX_ERRORS: usize = 100;
+/// 휴지통을 쓸 수 있는지 기억해 둘 폴더 수
+const MAX_FOLDERS: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -47,8 +49,8 @@ pub fn plan(
     let groups = db.decided_groups()?;
     progress.total.store(groups.len() as u64, Ordering::Relaxed);
     let mut plan = Plan::default();
-    // 디스크마다 한 번만 확인한다.
-    let mut usable: HashMap<u64, bool> = HashMap::new();
+    // 같은 디스크라도 연결된 자리에 따라 다르므로 폴더마다 확인한다.
+    let mut usable: HashMap<PathBuf, bool> = HashMap::new();
     db.in_transaction(|| {
         db.clear_plan()?;
         let mut seq = 0;
@@ -61,8 +63,12 @@ pub fn plan(
                 .filter(|f| !f.keep && f.state == FileState::Present)
             {
                 let checked = safety::check(file, &files, protection).and_then(|checked| {
+                    let folder = checked.path.parent().unwrap_or(Path::new("/"));
+                    if usable.len() >= MAX_FOLDERS {
+                        usable.clear();
+                    }
                     let ready = usable
-                        .entry(checked.identity().0)
+                        .entry(folder.to_owned())
                         .or_insert_with(|| trash.ready(&checked.path).is_ok());
                     ready.then_some(checked).ok_or(Skip::NoTrash)
                 });
@@ -174,11 +180,16 @@ pub fn execute(
             // 기록하지 못하면 옮기지 않는다.
             let item = history.begin_item(run, &file.path, file.size, file.mtime.unwrap_or(0))?;
             let moved = trash.trash(&checked.path);
-            let gone = is_gone(&checked.path);
+            let place_now = look(&checked.path);
             match moved {
-                Err(error) if !gone => {
+                Err(error) if place_now != Look::Gone => {
                     let error = format!("{error:#}");
-                    history.finish_item(item, ItemState::Failed, None, Some(&error))?;
+                    // 옮겨졌는지 알 수 없으면 나중에 되돌려 볼 수 있게 "보내는 중"으로 둔다.
+                    let state = match place_now {
+                        Look::Unknown => ItemState::Pending,
+                        _ => ItemState::Failed,
+                    };
+                    history.finish_item(item, state, None, Some(&error))?;
                     out.failed += 1;
                     if out.errors.len() < MAX_ERRORS {
                         out.errors
@@ -274,12 +285,26 @@ fn confirm(
     Err(Skip::NoKeeper)
 }
 
-/// 정말 그 자리에서 없어졌는지. 디스크가 빠져서 볼 수 없는 것과 구분한다.
-fn is_gone(path: &Path) -> bool {
-    let missing = path
-        .symlink_metadata()
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    missing && path.parent().is_some_and(Path::is_dir)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    There,
+    Gone,
+    /// 디스크가 빠지는 등으로 볼 수 없음
+    Unknown,
+}
+
+/// 파일이 그 자리에 있는지. 없어진 것과 볼 수 없는 것을 구분한다.
+fn look(path: &Path) -> Look {
+    match path.symlink_metadata() {
+        Ok(_) => Look::There,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && path.parent().is_some_and(Path::is_dir) =>
+        {
+            Look::Gone
+        }
+        Err(_) => Look::Unknown,
+    }
 }
 
 /// 옮겼더니 남길 파일까지 사라졌다. 곧바로 원래 자리로 되돌린다.
@@ -461,7 +486,8 @@ mod tests {
     #[test]
     fn an_unreachable_disk_is_not_a_moved_file() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(is_gone(&dir.path().join("없음")));
-        assert!(!is_gone(&dir.path().join("빠진 디스크/a")));
+        assert_eq!(look(dir.path()), Look::There);
+        assert_eq!(look(&dir.path().join("없음")), Look::Gone);
+        assert_eq!(look(&dir.path().join("빠진 디스크/a")), Look::Unknown);
     }
 }

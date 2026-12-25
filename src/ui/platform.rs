@@ -1,6 +1,6 @@
 //! 운영체제의 파일 관리자로 넘기기
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -11,7 +11,7 @@ pub fn reveal(path: &Path) -> Result<()> {
     if cfg!(target_os = "macos") {
         launch(Command::new("/usr/bin/open").arg("-R").arg(path))
     } else {
-        launch(Command::new("xdg-open").arg(path.parent().unwrap_or(path)))
+        launch(Command::new(xdg_open()?).arg(path.parent().unwrap_or(path)))
     }
 }
 
@@ -19,11 +19,16 @@ pub fn reveal(path: &Path) -> Result<()> {
 pub fn open(path: &Path) -> Result<()> {
     exists(path)?;
     let program = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
+        PathBuf::from("/usr/bin/open")
     } else {
-        "xdg-open"
+        xdg_open()?
     };
     launch(Command::new(program).arg(path))
+}
+
+fn xdg_open() -> Result<PathBuf> {
+    let found = crate::paths::programs("xdg-open", &[]);
+    found.into_iter().next().context("xdg-open을 찾을 수 없음")
 }
 
 fn exists(path: &Path) -> Result<()> {

@@ -569,3 +569,59 @@ fn the_preview_says_when_the_disk_has_no_trash() {
     let plan = cleanup::plan(&s.db, &NotHere, &open(), &Progress::default()).unwrap();
     assert_eq!((plan.files, plan.skipped), (0, vec![(Skip::NoTrash, 2)]));
 }
+
+/// 폴더마다 휴지통을 쓸 수 있는지가 다르다(한 디스크가 두 곳에 연결된 경우 등).
+struct OnlyIn(FolderTrash, &'static str);
+impl Trash for OnlyIn {
+    fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        self.0.trash(path)
+    }
+
+    fn ready(&self, path: &Path) -> anyhow::Result<()> {
+        match path.parent().is_some_and(|p| p.ends_with(self.1)) {
+            true => Ok(()),
+            false => bail!("휴지통 없음"),
+        }
+    }
+}
+
+#[test]
+fn the_preview_checks_the_trash_for_each_folder() {
+    let s = setup(sample());
+    s.keep(1, &[0]);
+    let trash = OnlyIn(FolderTrash(s.f.root().join("휴지통")), "c");
+    let plan = cleanup::plan(&s.db, &trash, &open(), &Progress::default()).unwrap();
+    assert_eq!((plan.files, plan.skipped), (1, vec![(Skip::NoTrash, 1)]));
+}
+
+/// 옮기는 도중에 디스크가 빠진 휴지통
+struct Unplugged(FolderTrash);
+impl Trash for Unplugged {
+    fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        self.0.trash(path)?;
+        let folder = path.parent().unwrap();
+        std::fs::rename(folder, folder.with_extension("빠짐"))?;
+        bail!("입출력 오류")
+    }
+
+    fn locate(&self, originals: &[PathBuf], _: i64) -> anyhow::Result<Vec<Option<PathBuf>>> {
+        let place = |p: &PathBuf| Some(self.0.0.join(p.file_name()?));
+        Ok(originals.iter().map(place).collect())
+    }
+}
+
+#[test]
+fn a_file_lost_from_view_can_still_be_restored() {
+    let s = setup(sample());
+    s.keep(3, &[0]);
+    s.plan(&open());
+    let trash = Unplugged(FolderTrash(s.f.root().join("휴지통")));
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
+    assert_eq!((done.files, done.failed), (0, 1));
+    let items = s.history.item_ids(done.run.unwrap()).unwrap();
+    assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Pending);
+    let back = cleanup::restore(&s.history, &trash, &items, &progress).unwrap();
+    assert_eq!((back.files, back.failed), (1, 0), "{:?}", back.errors);
+    assert!(s.exists("b/3"));
+}

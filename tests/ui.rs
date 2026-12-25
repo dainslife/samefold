@@ -451,7 +451,11 @@ fn keys_pressed_in_one_frame_apply_in_order() {
         files.iter().map(|f| f.keep).collect()
     };
     assert_eq!(kept(2), [false, true, false]);
-    assert_eq!(kept(3), [true, false]);
+    assert_eq!(
+        kept(3),
+        [false, false],
+        "아직 보지 못한 묶음에서는 고르지 않는다"
+    );
     assert_eq!(kept(1), [false, false]);
 }
 
@@ -493,4 +497,10 @@ fn missing_recent_results_leave_the_list_when_opened() {
     h.run_steps(3);
     h.get_by_label_contains("없는 파일");
     assert!(app(&mut h).settings.recent.is_empty());
+    // 디스크가 빠져 있는 것뿐이면 남겨 둔다.
+    let unplugged = f.root().join("빠진 디스크/결과.falclone");
+    app(&mut h).settings.add_recent(&unplugged);
+    let ctx = h.ctx.clone();
+    app(&mut h).open_path(&ctx, &unplugged);
+    assert_eq!(app(&mut h).settings.recent, [unplugged]);
 }

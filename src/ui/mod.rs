@@ -169,7 +169,10 @@ impl App {
             return;
         }
         if !path.exists() {
-            self.settings.recent.retain(|p| p != path);
+            // 디스크가 빠져 있는 것뿐이면 목록에 남겨 둔다.
+            if path.parent().is_some_and(Path::is_dir) {
+                self.settings.recent.retain(|p| p != path);
+            }
             let error = anyhow::anyhow!("결과 파일을 열 수 없음: 없는 파일 {}", path.display());
             self.report(Err(error));
             return;
@@ -297,8 +300,10 @@ impl App {
                         notice.error = done.failed > 0 || done.unrecorded.is_some();
                     }
                     self.reload_after_moving();
-                    if matches!(self.dialog, Some(Dialog::History(_))) {
-                        self.show_history()?;
+                    if matches!(self.dialog, Some(Dialog::History(_)))
+                        && let Err(error) = self.show_history()
+                    {
+                        self.add_problem(&format!("기록을 읽지 못했습니다: {error:#}"));
                     }
                 }
                 Outcome::Saved(path) => {
@@ -313,10 +318,15 @@ impl App {
     }
 
     fn reload_after_moving(&mut self) {
-        if let Err(error) = self.with_session(Session::reload)
-            && let Some(notice) = &mut self.notice
-        {
-            notice.text += &format!(" 결과를 다시 읽지 못했습니다: {error:#}");
+        if let Err(error) = self.with_session(Session::reload) {
+            self.add_problem(&format!("결과를 다시 읽지 못했습니다: {error:#}"));
+        }
+    }
+
+    /// 무엇을 옮겼는지 알리는 글을 지우지 않고 뒤에 덧붙인다.
+    fn add_problem(&mut self, text: &str) {
+        if let Some(notice) = &mut self.notice {
+            notice.text += &format!(" {text}");
             notice.error = true;
         }
     }
@@ -594,8 +604,10 @@ impl App {
     }
 
     /// 누른 순서대로 바로 처리한다. 한 프레임에 여러 키가 들어와도 `2` 다음의 엔터가
-    /// 다음 묶음에 적용되는 일이 없다.
+    /// 다음 묶음에 적용되는 일이 없다. 아직 화면에 나오지 않은 묶음에서는 고르지 않는다.
     fn shortcuts(&mut self, ctx: &Context) {
+        let current = |app: &Self| Some(app.session.as_ref()?.detail.as_ref()?.group.id);
+        let seen = current(self);
         loop {
             if self.busy() || self.dialog.is_some() {
                 return;
@@ -621,6 +633,18 @@ impl App {
                 });
                 found
             });
+            let decides = matches!(
+                action,
+                Some(
+                    Shortcut::Toggle
+                        | Shortcut::Action(
+                            Action::ToggleKeep(_) | Action::AcceptAndNext | Action::ClearKeeps
+                        )
+                )
+            );
+            if decides && current(self) != seen {
+                continue;
+            }
             match action {
                 Some(Shortcut::Action(action)) => self.handle(ctx, action),
                 Some(Shortcut::Toggle) => {

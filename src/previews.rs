@@ -278,13 +278,10 @@ fn find_ffmpeg() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            std::env::split_paths(&path)
-                // Finder에서 연 앱은 셸의 PATH를 물려받지 않는다.
-                .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join("ffmpeg"))
-                .find(|file| file.is_file())
+            // Finder에서 연 앱은 셸의 PATH를 물려받지 않는다.
+            crate::paths::programs("ffmpeg", &["/opt/homebrew/bin", "/usr/local/bin"])
+                .into_iter()
+                .next()
         })
         .as_deref()
 }

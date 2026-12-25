@@ -230,8 +230,8 @@ impl Db {
                  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, path TEXT NOT NULL,
                  ext TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER,
                  state INTEGER NOT NULL, keep INTEGER NOT NULL DEFAULT 0,
-                 -- 묶음 안에서 같은 값이면 하드 링크로 이어진 한 파일
-                 twin INTEGER NOT NULL DEFAULT 0);
+                 -- 묶음 안에서 같은 값이면 하드 링크로 이어진 한 파일. 모르면 NULL
+                 twin INTEGER);
              CREATE TABLE plan(
                  seq INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
                  reason INTEGER NOT NULL);"
@@ -270,11 +270,9 @@ impl Db {
             bail!("끝까지 만들어지지 않은 결과 파일: {}", path.display());
         }
         if !db.conn.column_exists(None, "file", "twin")? {
-            // 하드 링크를 구분하지 않던 결과 파일
-            db.conn.execute_batch(
-                "BEGIN; ALTER TABLE file ADD COLUMN twin INTEGER NOT NULL DEFAULT 0;
-                 UPDATE file SET twin = id; COMMIT;",
-            )?;
+            // 하드 링크를 구분하지 않던 결과 파일. 줄을 고치지 않으므로 커도 바로 끝난다.
+            db.conn
+                .execute_batch("ALTER TABLE file ADD COLUMN twin INTEGER;")?;
         }
         Ok(db)
     }
@@ -636,7 +634,8 @@ impl Db {
                  FROM (SELECT total(files) AS active, total(kept) AS keeps,
                            coalesce(sum(size) - max(size), 0) AS waste
                        FROM (SELECT count(*) AS files, sum(keep) AS kept, max(size) AS size
-                             FROM file WHERE group_id = ?1 AND state = 0 GROUP BY twin)) AS s
+                             FROM file WHERE group_id = ?1 AND state = 0
+                             GROUP BY coalesce(twin, -id))) AS s
                  WHERE id = ?1",
             )?
             .execute([group_id])?;

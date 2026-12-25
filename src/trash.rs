@@ -72,7 +72,7 @@ impl Trash for SystemTrash {
     }
 
     fn ready(&self, path: &Path) -> Result<()> {
-        freedesktop::folder_for(path, &freedesktop::home()?).map(|_| ())
+        freedesktop::ready(path, &freedesktop::home()?)
     }
 
     fn locate(&self, originals: &[PathBuf], since: i64) -> Result<Vec<Option<PathBuf>>> {
@@ -117,7 +117,7 @@ mod freedesktop {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
-    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
+    use rustix::fs::{Access, AtFlags, StatxAttributes, StatxFlags, access, statx};
 
     use super::*;
 
@@ -238,8 +238,8 @@ mod freedesktop {
         OsStr::from_bytes(&bytes[..end]).to_owned()
     }
 
-    /// 정보 파일을 먼저 만들어 이름을 차지한 다음 옮긴다. `shown`은 정보 파일에 적을 원래 경로.
-    pub fn move_into(folder: &Path, path: &Path, shown: &Path) -> io::Result<PathBuf> {
+    /// `files`와 `info`를 준비한다. 휴지통이 처음이면 만든다.
+    fn prepare(folder: &Path) -> io::Result<(PathBuf, PathBuf)> {
         let (files, infos) = (folder.join("files"), folder.join("info"));
         if let Some(parent) = folder.parent() {
             std::fs::create_dir_all(parent)?;
@@ -250,6 +250,27 @@ mod freedesktop {
         if !is_own(&files) || !is_own(&infos) {
             return Err(io::Error::other("휴지통 안의 폴더가 내 것이 아님"));
         }
+        Ok((files, infos))
+    }
+
+    /// 옮기지 않고 확인할 수 있는 것은 모두 확인한다.
+    pub fn ready(path: &Path, home: &Path) -> Result<()> {
+        let (folder, _) = folder_for(path, home)?;
+        let (files, infos) = prepare(&folder)?;
+        let source = path.parent().context("상위 폴더가 없음")?;
+        for dir in [files.as_path(), &infos, source] {
+            access(dir, Access::WRITE_OK | Access::EXEC_OK)?;
+        }
+        // 한 디스크 안에서도 나뉘어 있으면(btrfs 하위 볼륨) 이름만 바꿔 옮길 수 없다.
+        if files.metadata()?.dev() != path.symlink_metadata()?.dev() {
+            bail!("휴지통과 다른 디스크임");
+        }
+        Ok(())
+    }
+
+    /// 정보 파일을 먼저 만들어 이름을 차지한 다음 옮긴다. `shown`은 정보 파일에 적을 원래 경로.
+    pub fn move_into(folder: &Path, path: &Path, shown: &Path) -> io::Result<PathBuf> {
+        let (files, infos) = prepare(folder)?;
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let mut text = b"[Trash Info]\nPath=".to_vec();
         for byte in shown.as_os_str().as_bytes() {
@@ -379,7 +400,9 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    use super::freedesktop::{folder_for, is_mount_root, mount_root, move_into, volume_trash};
+    use super::freedesktop::{
+        folder_for, is_mount_root, mount_root, move_into, ready, volume_trash,
+    };
     use super::*;
 
     /// 다른 디스크로는 복사하지도, 원본을 지우지도 않는다.
@@ -461,6 +484,7 @@ mod tests {
         // `files`가 다른 곳을 가리키는 링크면 보내지 않는다.
         std::fs::remove_dir(trash.join("files")).unwrap();
         std::os::unix::fs::symlink(dir.path(), trash.join("files")).unwrap();
+        assert!(ready(&file, &trash).is_err(), "미리 보기에서도 안다");
         assert!(move_into(&trash, &file, &file).is_err() && file.exists());
     }
 
