@@ -20,6 +20,10 @@ const APPLICATION_ID: i64 = 0x464c_434e; // "FLCN"
 const SCHEMA_VERSION: i64 = 1;
 /// 이만큼 모일 때마다 파일 정보를 읽고 저장한다. 메모리 사용량의 상한이 된다.
 const BATCH_FILES: usize = 4096;
+/// 수정일을 1~2초 단위로만 적는 디스크(HFS+, exFAT)가 있어 이만큼 넉넉하게 본다.
+const COARSE_MTIME_NS: i64 = 2_000_000_000;
+/// 이 앱이 직접 스캔해 내용이 같은 것을 확인했다는 표시
+const VERIFIED: &str = "verified";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
@@ -240,6 +244,12 @@ impl Db {
             [key, value],
         )?;
         Ok(())
+    }
+
+    /// 보내기 직전에 내용을 직접 비교해야 하는지. 다른 곳에서 만든 보고서는 `--transform`처럼
+    /// 내용이 다른 파일을 묶는 옵션이나 약한 해시를 썼을 수 있다.
+    pub fn needs_comparison(&self) -> Result<bool> {
+        Ok(self.meta(VERIFIED)?.is_none())
     }
 
     /// 다른 파일로 저장한다. 먼저 옆에 임시 파일로 만든 뒤 바꿔 끼운다.
@@ -547,7 +557,8 @@ fn like(text: &str) -> String {
 /// 파일 내용이 해시와 같다고 볼 수 있는 마지막 수정 시각.
 #[derive(Clone, Copy, Debug)]
 pub enum Baseline {
-    /// 이 시각(유닉스 나노초) 이후에 수정된 파일은 "달라짐"으로 본다. 스캔 시작 시각을 넣는다.
+    /// 직접 스캔함. 이 시각(유닉스 나노초) 이후에 수정된 파일은 "달라짐"으로 본다.
+    /// 스캔 시작 시각을 넣는다.
     Before(i64),
     /// 보고서의 timestamp를 쓴다(직접 스캔하지 않은 보고서).
     ReportTime,
@@ -605,7 +616,10 @@ fn import_into(db: &Db, report: &Path, baseline: Baseline, progress: &Progress) 
 
     let tx = db.conn.unchecked_transaction()?;
     let mut cutoff = match baseline {
-        Baseline::Before(time) => time,
+        Baseline::Before(time) => {
+            db.set_meta(VERIFIED, "1")?;
+            time.saturating_sub(COARSE_MTIME_NS)
+        }
         Baseline::ReportTime => i64::MAX,
     };
     let mut importer = Importer {

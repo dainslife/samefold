@@ -38,6 +38,8 @@ pub struct Session {
     pub columns: usize,
     /// 스캔할 때 읽지 못한 항목 수
     pub warning_count: usize,
+    /// 보내기 직전에 내용을 직접 비교하는 결과인지
+    pub compares: bool,
     groups: RowCache<GroupRow>,
 }
 
@@ -64,6 +66,7 @@ impl Session {
                 .meta("warning_count")?
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0),
+            compares: db.needs_comparison()?,
             groups: RowCache::new(512),
             db,
         };

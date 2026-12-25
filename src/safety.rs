@@ -1,5 +1,7 @@
 //! 휴지통으로 보내면 안 되는 것을 가려낸다.
 
+use std::fs::File;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -33,22 +35,41 @@ const SYSTEM: &[&str] = &[
 const PACKAGES: &[&str] = &[
     ".app",
     ".aplibrary",
+    ".band",
     ".bundle",
+    ".docset",
+    ".dvdmedia",
     ".fcpbundle",
     ".framework",
     ".imovielibrary",
+    ".key",
+    ".kext",
+    ".logicx",
     ".lrdata",
     ".lrlibrary",
     ".musiclibrary",
+    ".numbers",
+    ".pages",
+    ".photolibrary",
     ".photoslibrary",
     ".plugin",
+    ".pvm",
+    ".rtfd",
     ".sparsebundle",
+    ".theater",
     ".tvlibrary",
+    ".utm",
+    ".vmwarevm",
+    ".xcodeproj",
+    // 버전 관리 저장소
     ".git",
+    ".hg",
+    ".svn",
 ];
 
 #[derive(Clone, Debug, Default)]
 pub struct Protection {
+    given: Vec<PathBuf>,
     folders: Vec<String>,
 }
 
@@ -75,7 +96,15 @@ impl Protection {
         );
         all.sort();
         all.dedup();
-        Self { folders: all }
+        Self {
+            given: folders.to_vec(),
+            folders: all,
+        }
+    }
+
+    /// 심볼릭 링크를 다시 푼다. 앱을 켠 뒤에 연결된 디스크를 가리킬 수 있다.
+    pub fn refreshed(&self) -> Self {
+        Self::only(&self.given)
     }
 
     pub fn covers(&self, path: &Path) -> bool {
@@ -114,6 +143,8 @@ pub enum Skip {
     NoKeeper = 4,
     /// 남길 파일과 실제로 같은 파일(하드 링크나 다른 경로)
     SameFile = 5,
+    /// 다른 곳에서 만든 보고서인데 남길 파일과 내용이 다름
+    Different = 6,
 }
 
 impl Skip {
@@ -124,6 +155,7 @@ impl Skip {
             Self::Changed,
             Self::NoKeeper,
             Self::SameFile,
+            Self::Different,
         ]
         .into_iter()
         .find(|s| *s as i64 == v)
@@ -136,6 +168,7 @@ impl Skip {
             Self::Changed => "스캔 뒤에 바뀜",
             Self::NoKeeper => "남길 파일을 확인할 수 없음",
             Self::SameFile => "남길 파일과 같은 파일(링크)",
+            Self::Different => "남길 파일과 내용이 다름",
         }
     }
 }
@@ -173,8 +206,29 @@ pub fn verify(file: &FileRow) -> Result<Verified, Skip> {
     })
 }
 
+/// 보내도 되는 것을 확인한 파일과, 그 자리에 남을 파일
+#[derive(Clone, Debug)]
+pub struct Checked {
+    pub path: PathBuf,
+    keeper: FileRow,
+    keeper_path: PathBuf,
+}
+
+impl Checked {
+    /// 옮긴 뒤에도 남길 파일이 그대로 있는지. 같은 네트워크 폴더를 두 번 연결하면
+    /// 한 파일이 서로 다른 장치의 두 파일로 보여서, 옮기기 전에는 알 수 없다.
+    pub fn keeper_remains(&self) -> bool {
+        verify(&self.keeper).is_ok()
+    }
+
+    /// 남길 파일과 내용이 완전히 같은지 끝까지 읽어 본다. 읽을 수 없으면 다른 것으로 본다.
+    pub fn same_content(&self) -> bool {
+        same_content(&self.path, &self.keeper_path).unwrap_or(false)
+    }
+}
+
 /// `file`을 휴지통으로 보내도 되는지. 남길 파일도 이 자리에서 다시 확인한다.
-pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Result<Verified, Skip> {
+pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Result<Checked, Skip> {
     if protection.covers_encoded(&file.path) {
         return Err(Skip::Protected);
     }
@@ -186,12 +240,39 @@ pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Resu
     let mut skip = Skip::NoKeeper;
     for keeper in group.iter().filter(|f| f.keep && f.id != file.id) {
         match verify(keeper) {
-            Ok(k) if k.identity != target.identity => return Ok(target),
+            Ok(k) if k.identity != target.identity => {
+                return Ok(Checked {
+                    path: target.path,
+                    keeper: keeper.clone(),
+                    keeper_path: k.path,
+                });
+            }
             Ok(_) => skip = Skip::SameFile,
             Err(_) => {}
         }
     }
     Err(skip)
+}
+
+/// 두 파일을 끝까지 비교한다.
+pub fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (vec![0; 1 << 18], vec![0; 1 << 18]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(b.read(&mut right)? == 0);
+        }
+        match b.read_exact(&mut right[..n]) {
+            Ok(()) if left[..n] == right[..n] => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(test)]

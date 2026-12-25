@@ -284,3 +284,117 @@ fn rules() {
     };
     assert_eq!(apply(only), (1, vec![Some(2), None, None]));
 }
+
+/// 보고서는 같다고 하지만 내용이 다른 파일(`fclones --transform`이나 약한 해시)
+#[test]
+fn foreign_reports_are_compared_byte_by_byte() {
+    let mut f = Fixture::new();
+    f.group("같은 내용", &[("a/1", 1), ("b/1", 2), ("c/1", 3)]);
+    std::fs::write(f.root().join("b/1"), "다른 내용").unwrap();
+    common::set_age(&f.root().join("b/1"), 2);
+    let s = setup(f);
+    s.keep(1, &[0]);
+    assert_eq!(s.plan(&open()).files, 2);
+    let done = s.execute(&open());
+    assert_eq!((done.files, done.skipped), (1, 1));
+    assert!(s.exists("b/1") && !s.exists("c/1"));
+}
+
+/// 같은 폴더가 두 곳에 연결된 것처럼, 옮기면 남길 파일도 함께 사라지는 휴지통
+struct Mirror {
+    inner: FolderTrash,
+    keeper: PathBuf,
+}
+impl Trash for Mirror {
+    fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        let place = self.inner.trash(path)?;
+        std::fs::rename(&self.keeper, self.keeper.with_extension("사라짐"))?;
+        Ok(place)
+    }
+}
+
+#[test]
+fn puts_the_file_back_when_the_kept_one_vanishes_too() {
+    let s = setup(sample());
+    s.keep(1, &[0]);
+    s.keep(3, &[0]);
+    s.plan(&open());
+    let trash = Mirror {
+        inner: FolderTrash(s.f.root().join("휴지통")),
+        keeper: s.f.root().join("a/1"),
+    };
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
+    assert_eq!((done.files, done.failed, done.cancelled), (0, 1, true));
+    assert!(done.errors[0].contains("원래 자리로 되돌렸습니다"));
+    // 되돌렸고, 나머지는 시작하지 않았다.
+    assert!(s.exists("b/1") && s.exists("c/1") && s.exists("b/3"));
+    let items = s.history.item_ids(done.run.unwrap()).unwrap();
+    assert_eq!(items.len(), 1);
+    let item = s.history.item(items[0]).unwrap();
+    assert_eq!(item.state, ItemState::Restored);
+}
+
+#[test]
+fn protection_follows_links_connected_later() {
+    let s = setup(sample());
+    let root = s.f.root();
+    let link = root.join("연결");
+    let protection = Protection::only(std::slice::from_ref(&link));
+    s.keep(1, &[0]);
+    assert_eq!(s.plan(&protection).files, 2);
+    std::os::unix::fs::symlink(root.join("b"), &link).unwrap();
+    // 계획을 세운 뒤에 연결되어도 막는다.
+    assert_eq!(s.execute(&protection).files, 1);
+    assert!(s.exists("b/1") && !s.exists("c/1"));
+}
+
+/// 파일을 지우거나 덮어쓰는 코드는 앱이 직접 만든 파일을 다루는 아래 자리에만 있다.
+/// 여기에 걸리면, 사용자 파일에 닿을 수 없는지 확인한 뒤에만 숫자를 고친다.
+#[test]
+fn code_that_can_destroy_files_is_only_where_we_know_it() {
+    const RISKY: &[&str] = &[
+        "remove_file",
+        "remove_dir",
+        "unlink",
+        "fs::rename",
+        "fs::write",
+        "File::create",
+        "File::options",
+        "OpenOptions",
+        "set_len",
+        "trash::delete",
+        "\"rm\"",
+    ];
+    const KNOWN: &[(&str, usize)] = &[
+        ("src/db.rs", 3),       // 만들다 만 결과 파일, 저장용 임시 파일
+        ("src/previews.rs", 1), // 미리보기를 만드는 임시 폴더
+        ("src/scan.rs", 1),     // 스캔 중의 임시 보고서
+        ("src/settings.rs", 3), // 설정 파일
+        ("src/trash.rs", 3),    // 휴지통으로 옮기기, 되돌리기, 휴지통의 정보 파일
+    ];
+    fn visit(folder: &Path, found: &mut Vec<(String, usize)>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let count = RISKY.iter().map(|r| code.matches(r).count()).sum();
+            if count > 0 {
+                let name = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap();
+                found.push((name.display().to_string(), count));
+            }
+        }
+    }
+    let mut found = vec![];
+    visit(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    found.sort();
+    let known: Vec<_> = KNOWN.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
+    assert_eq!(found, known);
+}

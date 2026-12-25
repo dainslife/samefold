@@ -37,15 +37,24 @@ impl Default for Settings {
 
 impl Settings {
     /// 읽을 수 없으면 기본값으로 시작하되, 망가진 파일은 `.bad`로 남겨 둔다.
-    pub fn load(data_dir: &Path) -> Self {
+    /// 보호 폴더도 사라지므로 두 번째 값으로 알린다.
+    pub fn load(data_dir: &Path) -> (Self, Option<String>) {
         let path = data_dir.join("settings.json");
-        let Ok(text) = std::fs::read(&path) else {
-            return Self::default();
+        let problem = match std::fs::read(&path) {
+            Ok(text) => match serde_json::from_slice(&text) {
+                Ok(settings) => return (settings, None),
+                Err(error) => error.to_string(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Self::default(), None);
+            }
+            Err(error) => error.to_string(),
         };
-        serde_json::from_slice(&text).unwrap_or_else(|_| {
-            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
-            Self::default()
-        })
+        let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+        let text = format!(
+            "설정을 읽을 수 없어 처음 상태로 시작합니다. 보호 폴더를 다시 추가하세요. ({problem})"
+        );
+        (Self::default(), Some(text))
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<()> {
@@ -105,9 +114,11 @@ mod tests {
         settings.add_recent(Path::new("/a"));
         assert_eq!(settings.recent, [Path::new("/a"), Path::new("/b")]);
         settings.save(dir.path()).unwrap();
-        assert_eq!(Settings::load(dir.path()), settings);
+        assert_eq!(Settings::load(dir.path()), (settings, None));
         std::fs::write(dir.path().join("settings.json"), "{").unwrap();
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        let (settings, problem) = Settings::load(dir.path());
+        assert_eq!(settings, Settings::default());
+        assert!(problem.unwrap().contains("보호 폴더"));
         assert!(dir.path().join("settings.json.bad").exists());
     }
 }

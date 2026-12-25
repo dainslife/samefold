@@ -216,6 +216,11 @@ fn plan_view(
         file_line(ui, rect, &file.path, file.size, text, color);
     });
     ui.weak("보내기 직전에 크기와 수정일을 다시 확인하고, 달라진 파일은 건너뜁니다.");
+    if session.compares {
+        ui.weak(
+            "다른 곳에서 만든 보고서라 남길 파일과 내용까지 비교합니다. 오래 걸릴 수 있습니다.",
+        );
+    }
     let label = format!("{}개 파일을 휴지통으로 보내기", format::count(plan.files));
     let button = Button::new(RichText::new(label).strong());
     if ui.add_enabled(plan.files > 0, button).clicked() {

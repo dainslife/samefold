@@ -1,6 +1,6 @@
 //! 미리 보기(계획) → 휴지통 → 되돌리기
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
@@ -37,6 +37,7 @@ impl Plan {
 
 /// 아무것도 옮기지 않고 무엇을 보낼지 정한다. 실제로 보낼 때와 같은 검사를 한다.
 pub fn plan(db: &Db, protection: &Protection, progress: &Progress) -> Result<Plan> {
+    let protection = &protection.refreshed();
     let groups = db.decided_groups()?;
     progress.total.store(groups.len() as u64, Ordering::Relaxed);
     let mut plan = Plan::default();
@@ -91,6 +92,8 @@ pub fn execute(
     protection: &Protection,
     progress: &Progress,
 ) -> Result<Executed> {
+    let protection = &protection.refreshed();
+    let compare = db.needs_comparison()?;
     let planned = db.planned()?;
     progress
         .total
@@ -116,8 +119,16 @@ pub fn execute(
                 continue;
             };
             let file = group.1[index].clone();
-            let verified = match safety::check(&file, &group.1, protection) {
-                Ok(verified) => verified,
+            let checked = safety::check(&file, &group.1, protection).and_then(|c| {
+                // 내용 비교는 오래 걸리므로, 비교하는 사이에 바뀌지 않았는지 다시 본다.
+                match compare {
+                    true if !c.same_content() => Err(Skip::Different),
+                    true => safety::check(&file, &group.1, protection),
+                    false => Ok(c),
+                }
+            });
+            let checked = match checked {
+                Ok(checked) => checked,
                 Err(skip) => {
                     out.skipped += 1;
                     let state = match skip {
@@ -139,8 +150,8 @@ pub fn execute(
             };
             // 기록하지 못하면 옮기지 않는다.
             let item = history.begin_item(run, &file.path, file.size, file.mtime.unwrap_or(0))?;
-            let moved = trash.trash(&verified.path);
-            let gone = verified.path.symlink_metadata().is_err();
+            let moved = trash.trash(&checked.path);
+            let gone = checked.path.symlink_metadata().is_err();
             match moved {
                 Err(error) if !gone => {
                     let error = format!("{error:#}");
@@ -153,8 +164,23 @@ pub fn execute(
                 }
                 moved => {
                     let place = moved.ok().flatten();
+                    if !checked.keeper_remains() {
+                        let (state, error) =
+                            put_back(trash, &checked.path, place.as_deref(), started.timestamp());
+                        let place = place.map(|p| paths::encode(&p));
+                        history.finish_item(item, state, place.as_deref(), Some(&error))?;
+                        if state == ItemState::Trashed {
+                            db.set_state(file.id, group_id, FileState::Trashed)?;
+                        }
+                        out.failed += 1;
+                        out.errors
+                            .insert(0, format!("{}: {error}", paths::display(&file.path)));
+                        // 이 폴더 구성에서는 다른 파일도 같은 일이 생긴다. 더 보내지 않는다.
+                        out.cancelled = true;
+                        break;
+                    }
                     if place.is_none() {
-                        unknown.push((item, verified.path));
+                        unknown.push((item, checked.path));
                     }
                     let place = place.map(|p| paths::encode(&p));
                     history.finish_item(item, ItemState::Trashed, place.as_deref(), None)?;
@@ -173,6 +199,34 @@ pub fn execute(
     let located = record_locations(history, trash, &unknown, started.timestamp());
     result.and(located)?;
     Ok(out)
+}
+
+/// 옮겼더니 남길 파일까지 사라졌다. 곧바로 원래 자리로 되돌린다.
+fn put_back(
+    trash: &dyn Trash,
+    original: &Path,
+    place: Option<&Path>,
+    since: i64,
+) -> (ItemState, String) {
+    let place = place.map(Path::to_owned).or_else(|| {
+        let found = trash.locate(&[original.to_owned()], since).ok()?;
+        found.into_iter().next().flatten()
+    });
+    let back = place
+        .ok_or_else(|| anyhow::anyhow!("휴지통에서의 위치를 알 수 없음"))
+        .and_then(|place| trash::restore(&place, original));
+    let reason =
+        "남길 파일도 함께 사라져 작업을 멈췄습니다. 같은 폴더가 두 번 연결되어 있을 수 있습니다.";
+    match back {
+        Ok(()) => (
+            ItemState::Restored,
+            format!("{reason} 파일은 원래 자리로 되돌렸습니다."),
+        ),
+        Err(error) => (
+            ItemState::Trashed,
+            format!("{reason} 휴지통에서 직접 되돌리세요: {error:#}"),
+        ),
+    }
 }
 
 fn record_locations(

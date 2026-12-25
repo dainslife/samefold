@@ -107,7 +107,7 @@ impl App {
             style.spacing.button_padding = egui::vec2(10.0, 5.0);
             style.spacing.interact_size.y = 26.0;
         });
-        let settings = Settings::load(&data_dir);
+        let (settings, problem) = Settings::load(&data_dir);
         Self {
             protection: Protection::new(&settings.protected),
             previews: Previews::new(ctx),
@@ -118,7 +118,12 @@ impl App {
             session: None,
             job: None,
             dialog: None,
-            notice: None,
+            notice: problem.map(|text| Notice {
+                text,
+                error: true,
+                since: Instant::now(),
+                undo: None,
+            }),
         }
     }
 
@@ -262,7 +267,7 @@ impl App {
         }
         if done.skipped > 0 {
             text += &format!(
-                " 바뀌었거나 확인할 수 없어 {}개는 건너뛰었습니다.",
+                " 바뀌었거나 남길 파일을 확인할 수 없어 {}개는 건너뛰었습니다.",
                 format::count(done.skipped)
             );
         }

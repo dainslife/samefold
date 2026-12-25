@@ -145,3 +145,31 @@ fn refuses_other_files() {
     assert!(Db::open(&f.root().join("없음")).is_err());
     assert!(Db::open(&f.report()).is_err());
 }
+
+/// 수정일을 2초 단위로만 적는 디스크에서도 스캔 중에 바뀐 파일을 놓치지 않는다.
+#[test]
+fn allows_for_coarse_modification_times() {
+    let f = sample();
+    let modified = |name: &str| {
+        let meta = std::fs::metadata(f.root().join(name)).unwrap();
+        db::mtime_ns(&meta)
+    };
+    let started = modified("a/1.txt") + 1_500_000_000;
+    let target = f.root().join("s.falclone");
+    let baseline = Baseline::Before(started);
+    let db = db::import(&f.report(), &target, baseline, &Progress::default()).unwrap();
+    assert!(!db.needs_comparison().unwrap());
+    let name = falclone::paths::encode(&f.root().join("a/1.txt"));
+    let ids = db
+        .list(&Filter {
+            only_actionable: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let file = ids
+        .iter()
+        .flat_map(|id| db.files(*id).unwrap())
+        .find(|f| f.path == name)
+        .unwrap();
+    assert_eq!(file.state, FileState::Changed);
+}
