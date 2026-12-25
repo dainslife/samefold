@@ -114,15 +114,21 @@ fn trashes_only_after_a_choice_and_restores() {
     let (db, _) = scan(&f, options(&f), "s.falclone");
     let progress = Progress::default();
     let open = Protection::only(&[]);
-    assert_eq!(cleanup::plan(&db, &open, &progress).unwrap().files, 0);
+    let trash = FolderTrash(f.root().join("휴지통"));
+    assert_eq!(
+        cleanup::plan(&db, &trash, &open, &progress).unwrap().files,
+        0
+    );
 
     let files = db.files(1).unwrap();
     let original = files.iter().find(|f| f.path.ends_with(".png")).unwrap();
     db.keep_only(1, &[original.id]).unwrap();
     // 내용이 달라도 남길 파일이 확인되면 보낸다.
-    assert_eq!(cleanup::plan(&db, &open, &progress).unwrap().files, 2);
+    assert_eq!(
+        cleanup::plan(&db, &trash, &open, &progress).unwrap().files,
+        2
+    );
     let history = History::open(&f.root()).unwrap();
-    let trash = FolderTrash(f.root().join("휴지통"));
     let done = cleanup::execute(&db, &history, &trash, &open, &progress).unwrap();
     assert_eq!((done.files, done.skipped, done.failed), (2, 0, 0));
     let left = std::fs::read_dir(folder(&f)).unwrap().count();
@@ -134,7 +140,7 @@ fn trashes_only_after_a_choice_and_restores() {
 
     // 남길 원본이 바뀌면 사본도 보내지 않는다.
     std::fs::write(folder(&f).join("원본.png"), "바뀜").unwrap();
-    let plan = cleanup::plan(&db, &open, &progress).unwrap();
+    let plan = cleanup::plan(&db, &trash, &open, &progress).unwrap();
     assert_eq!((plan.files, plan.skipped), (0, vec![(Skip::NoKeeper, 2)]));
 }
 

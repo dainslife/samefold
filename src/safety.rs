@@ -90,6 +90,8 @@ const PACKAGES: &[&str] = &[
 #[derive(Clone, Debug, Default)]
 pub struct Protection {
     given: Vec<PathBuf>,
+    /// `given`의 뒤에서부터 사용자가 정한 폴더의 수
+    user: usize,
     folders: Vec<String>,
     /// 자기보다 위에 있는 보호 폴더에서 빼 주는 곳
     personal: Vec<String>,
@@ -98,44 +100,67 @@ pub struct Protection {
 impl Protection {
     /// 시스템 폴더와 사용자가 정한 폴더
     pub fn new(user: &[PathBuf]) -> Self {
-        let mut folders: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
-        if let Some(home) = dirs::home_dir() {
-            folders.push(home.join("Library"));
-        }
-        folders.extend(user.iter().cloned());
-        let mut all = Self::only(&folders);
-        // 사용자가 직접 보호한 폴더에서는 아무것도 빼지 않는다.
-        let user = Self::only(user);
-        all.personal = PERSONAL.iter().map(|p| (*p).to_owned()).collect();
-        all.personal
-            .retain(|p| !user.folders.iter().any(|u| paths::is_under(p, u)));
-        all
+        Self::unresolved(user).refreshed()
+    }
+
+    /// [`Protection::new`]와 같지만 디스크를 보지 않는다. 연결이 끊긴 네트워크 폴더가 있어도
+    /// 화면이 멈추지 않는다. 심볼릭 링크는 [`Protection::refreshed`]로 푼다.
+    pub fn unresolved(user: &[PathBuf]) -> Self {
+        let mut given: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
+        given.extend(dirs::home_dir().map(|home| home.join("Library")));
+        given.extend(user.iter().cloned());
+        let system_and_user = Self {
+            given,
+            user: user.len(),
+            ..Self::default()
+        };
+        system_and_user.build(false)
     }
 
     /// 이 폴더만 (테스트용으로도 쓴다)
     pub fn only(folders: &[PathBuf]) -> Self {
-        let mut all: Vec<String> = folders.iter().map(|p| key(p)).collect();
-        // 심볼릭 링크로 지정했어도 실제 위치를 보호한다.
-        all.extend(
-            folders
-                .iter()
-                .filter_map(|p| p.canonicalize().ok())
-                .map(|p| key(&p)),
-        );
-        all.sort();
-        all.dedup();
-        Self {
+        let only = Self {
             given: folders.to_vec(),
-            folders: all,
-            personal: vec![],
-        }
+            user: folders.len(),
+            ..Self::default()
+        };
+        only.build(true)
     }
 
     /// 심볼릭 링크를 다시 푼다. 앱을 켠 뒤에 연결된 디스크를 가리킬 수 있다.
     pub fn refreshed(&self) -> Self {
+        self.build(true)
+    }
+
+    /// 같은 폴더들로 만든 것인지
+    pub fn same_given(&self, other: &Self) -> bool {
+        (&self.given, self.user) == (&other.given, other.user)
+    }
+
+    fn build(&self, resolve: bool) -> Self {
+        let keys = |folders: &[PathBuf]| {
+            let mut all: Vec<String> = folders.iter().map(|p| key(p)).collect();
+            if resolve {
+                // 심볼릭 링크로 지정했어도 실제 위치를 보호한다.
+                let real = folders.iter().filter_map(|p| p.canonicalize().ok());
+                all.extend(real.map(|p| key(&p)));
+            }
+            all.sort();
+            all.dedup();
+            all
+        };
+        // 사용자가 직접 보호한 폴더에서는 아무것도 빼지 않는다.
+        let user = keys(&self.given[self.given.len() - self.user..]);
+        let personal = PERSONAL
+            .iter()
+            .filter(|p| !user.iter().any(|u| paths::is_under(p, u)))
+            .map(|p| (*p).to_owned())
+            .collect();
         Self {
-            personal: self.personal.clone(),
-            ..Self::only(&self.given)
+            given: self.given.clone(),
+            user: self.user,
+            folders: keys(&self.given),
+            personal,
         }
     }
 
@@ -214,6 +239,8 @@ pub enum Skip {
     SameFile = 5,
     /// 다른 곳에서 만든 보고서인데 남길 파일과 내용이 다름
     Different = 6,
+    /// 이 디스크에서는 휴지통을 쓸 수 없음
+    NoTrash = 7,
 }
 
 impl Skip {
@@ -225,6 +252,7 @@ impl Skip {
             Self::NoKeeper,
             Self::SameFile,
             Self::Different,
+            Self::NoTrash,
         ]
         .into_iter()
         .find(|s| *s as i64 == v)
@@ -238,6 +266,7 @@ impl Skip {
             Self::NoKeeper => "남길 파일을 확인할 수 없음",
             Self::SameFile => "남길 파일과 같은 파일(링크)",
             Self::Different => "남길 파일과 내용이 다름",
+            Self::NoTrash => "이 디스크에서는 휴지통을 쓸 수 없음",
         }
     }
 }
@@ -279,11 +308,21 @@ pub fn verify(file: &FileRow) -> Result<Verified, Skip> {
 #[derive(Clone, Debug)]
 pub struct Checked {
     pub path: PathBuf,
+    identity: (u64, u64),
     keeper: FileRow,
     keeper_path: PathBuf,
 }
 
 impl Checked {
+    /// 장치와 inode. 하드 링크끼리는 같다.
+    pub fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
+
+    pub fn keeper_id(&self) -> i64 {
+        self.keeper.id
+    }
+
     /// 옮긴 뒤에도 남길 파일이 그대로 있는지. 같은 네트워크 폴더를 두 번 연결하면
     /// 한 파일이 서로 다른 장치의 두 파일로 보여서, 옮기기 전에는 알 수 없다.
     pub fn keeper_remains(&self) -> bool {
@@ -312,6 +351,7 @@ pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Resu
             Ok(k) if k.identity != target.identity => {
                 return Ok(Checked {
                     path: target.path,
+                    identity: target.identity,
                     keeper: keeper.clone(),
                     keeper_path: k.path,
                 });

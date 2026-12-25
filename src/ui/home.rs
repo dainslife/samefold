@@ -87,7 +87,8 @@ fn open_section(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
     {
         actions.push(Action::PickOpen);
     }
-    for path in settings.recent.iter().filter(|p| p.exists()) {
+    // 연결이 끊긴 네트워크 폴더에서 화면이 멈추지 않도록, 있는지는 누를 때 확인한다.
+    for path in &settings.recent {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         if ui
             .link(name)

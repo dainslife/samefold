@@ -13,7 +13,10 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let data_dir = settings::data_dir()?;
-    let open = argument.map(PathBuf::from);
+    // 최근 목록과 기록에 남으므로, 다른 폴더에서 실행해도 찾을 수 있게 한다.
+    let open = argument
+        .map(|a| std::path::absolute(PathBuf::from(a)))
+        .transpose()?;
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

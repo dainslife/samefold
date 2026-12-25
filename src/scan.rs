@@ -58,7 +58,11 @@ pub fn find_fclones() -> Result<PathBuf> {
         candidates.push(dir.join("fclones"));
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    candidates.extend(std::env::split_paths(&path).map(|d| d.join("fclones")));
+    candidates.extend(
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|d| d.join("fclones")),
+    );
     // Finder에서 연 앱은 셸의 PATH를 물려받지 않는다.
     candidates.extend(["/opt/homebrew/bin/fclones", "/usr/local/bin/fclones"].map(PathBuf::from));
     candidates.extend(dirs::home_dir().map(|h| h.join(".cargo/bin/fclones")));

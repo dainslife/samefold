@@ -1,6 +1,6 @@
 //! 스캔 결과 하나 = SQLite 파일 하나(`.falclone`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::{BufReader, Seek};
 use std::os::unix::fs::MetadataExt;
@@ -113,6 +113,7 @@ pub(crate) struct NewPhoto {
     pub size: u64,
     pub mtime: Option<i64>,
     pub state: FileState,
+    pub identity: (u64, u64),
     pub photo: Photo,
 }
 
@@ -228,7 +229,9 @@ impl Db {
              CREATE TABLE file(
                  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, path TEXT NOT NULL,
                  ext TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER,
-                 state INTEGER NOT NULL, keep INTEGER NOT NULL DEFAULT 0);
+                 state INTEGER NOT NULL, keep INTEGER NOT NULL DEFAULT 0,
+                 -- 묶음 안에서 같은 값이면 하드 링크로 이어진 한 파일
+                 twin INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE plan(
                  seq INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
                  reason INTEGER NOT NULL);"
@@ -265,6 +268,13 @@ impl Db {
         let db = Self::configure(conn, path, kind)?;
         if db.meta("complete")?.is_none() {
             bail!("끝까지 만들어지지 않은 결과 파일: {}", path.display());
+        }
+        if !db.conn.column_exists(None, "file", "twin")? {
+            // 하드 링크를 구분하지 않던 결과 파일
+            db.conn.execute_batch(
+                "BEGIN; ALTER TABLE file ADD COLUMN twin INTEGER NOT NULL DEFAULT 0;
+                 UPDATE file SET twin = id; COMMIT;",
+            )?;
         }
         Ok(db)
     }
@@ -549,11 +559,13 @@ impl Db {
                  VALUES(?, ?, '', 0, 0, 0)",
             )?
             .execute(params![group, largest as i64])?;
-        for file in files {
+        let mut twins = HashMap::new();
+        for (n, file) in files.iter().enumerate() {
+            let twin = *twins.entry(file.identity).or_insert(n as i64);
             self.conn
                 .prepare_cached(
-                    "INSERT INTO file(group_id, path, ext, size, mtime, state)
-                     VALUES(?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO file(group_id, path, ext, size, mtime, state, twin)
+                     VALUES(?, ?, ?, ?, ?, ?, ?)",
                 )?
                 .execute(params![
                     group,
@@ -561,7 +573,8 @@ impl Db {
                     paths::extension(&file.path),
                     file.size as i64,
                     file.mtime,
-                    file.state as i64
+                    file.state as i64,
+                    twin
                 ])?;
             let id = self.conn.last_insert_rowid();
             let p = &file.photo;
@@ -619,11 +632,11 @@ impl Db {
     fn refresh_group(&self, group_id: i64) -> Result<()> {
         self.conn
             .prepare_cached(
-                "UPDATE grp SET active = s.active, keeps = s.keeps, waste = s.size - s.largest
-                 FROM (SELECT total(state = 0) AS active, total(state = 0 AND keep = 1) AS keeps,
-                           coalesce(sum(iif(state = 0, size, 0)), 0) AS size,
-                           coalesce(max(iif(state = 0, size, 0)), 0) AS largest
-                       FROM file WHERE group_id = ?1) AS s
+                "UPDATE grp SET active = s.active, keeps = s.keeps, waste = s.waste
+                 FROM (SELECT total(files) AS active, total(kept) AS keeps,
+                           coalesce(sum(size) - max(size), 0) AS waste
+                       FROM (SELECT count(*) AS files, sum(keep) AS kept, max(size) AS size
+                             FROM file WHERE group_id = ?1 AND state = 0 GROUP BY twin)) AS s
                  WHERE id = ?1",
             )?
             .execute([group_id])?;
@@ -725,6 +738,8 @@ pub(crate) struct Stat {
     pub size: u64,
     pub mtime: Option<i64>,
     pub state: FileState,
+    /// 장치와 inode
+    pub identity: (u64, u64),
 }
 
 /// 보고서를 읽어 새 결과 파일을 만든다. 실패하거나 취소하면 만들던 파일을 지운다.
@@ -848,7 +863,8 @@ impl Importer<'_> {
             "INSERT INTO grp(id, file_len, hash, waste, active, keeps) VALUES(?, ?, ?, ?, ?, 0)",
         )?;
         let mut add_file = conn.prepare_cached(
-            "INSERT INTO file(group_id, path, ext, size, mtime, state) VALUES(?, ?, ?, ?, ?, ?)",
+            "INSERT INTO file(group_id, path, ext, size, mtime, state, twin)
+             VALUES(?, ?, ?, ?, ?, ?, ?)",
         )?;
         for (i, pending) in self.pending.iter().enumerate() {
             let end = self
@@ -857,6 +873,9 @@ impl Importer<'_> {
                 .map_or(self.paths.len(), |p| p.first);
             let len = i64::try_from(pending.group.file_len).context("파일 크기가 너무 큼")?;
             let mut active = 0;
+            // 큰 묶음에서도 느려지지 않게 표로 찾는다.
+            let mut twins = HashMap::new();
+            let mut distinct = HashSet::new();
             for n in pending.first..end {
                 let (path, stat) = (&self.paths[n], &stats[n]);
                 let state = match stat.state {
@@ -868,17 +887,22 @@ impl Importer<'_> {
                     }
                     state => state,
                 };
-                active += i64::from(state == FileState::Present);
+                let twin = *twins.entry(stat.identity).or_insert(n - pending.first);
+                if state == FileState::Present {
+                    active += 1;
+                    distinct.insert(twin);
+                }
                 add_file.execute(params![
                     self.next_group,
                     path,
                     paths::extension(path),
                     len,
                     stat.mtime,
-                    state as i64
+                    state as i64,
+                    twin as i64
                 ])?;
             }
-            let waste = len.saturating_mul((active - 1).max(0));
+            let waste = len.saturating_mul((distinct.len() as i64 - 1).max(0));
             add_group.execute(params![
                 self.next_group,
                 len,
@@ -914,11 +938,13 @@ pub(crate) fn stat_one(path: &str) -> Stat {
             size: meta.len(),
             mtime: Some(mtime_ns(&meta)),
             state: FileState::Present,
+            identity: (meta.dev(), meta.ino()),
         },
         _ => Stat {
             size: 0,
             mtime: None,
             state: FileState::Missing,
+            identity: (0, 0),
         },
     }
 }

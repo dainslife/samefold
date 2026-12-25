@@ -122,7 +122,7 @@ fn shows_errors_for_bad_files() {
     let ctx = h.ctx.clone();
     app(&mut h).open_path(&ctx, &f.root().join("없음.json"));
     settle(&mut h);
-    h.get_by_label_contains("보고서를 열 수 없음");
+    h.get_by_label_contains("없는 파일");
 }
 
 fn keeps(h: &mut Harness<'static, Option<App>>) -> Vec<bool> {
@@ -334,7 +334,9 @@ fn a_cancelled_rule_shows_what_was_already_chosen() {
     session.db.keep_only(3, &[first]).unwrap();
     assert_eq!(session.totals.decided_groups, 0);
     let ctx = h.ctx.clone();
-    app(&mut h).open_path(&ctx, &f.root().join("없음.json"));
+    let broken = f.root().join("망가짐.json");
+    std::fs::write(&broken, "{").unwrap();
+    app(&mut h).open_path(&ctx, &broken);
     settle(&mut h);
     assert_eq!(
         app(&mut h).session.as_ref().unwrap().totals.decided_groups,
@@ -423,4 +425,72 @@ fn a_run_that_breaks_midway_stays_on_screen() {
     std::thread::sleep(Duration::from_secs(7));
     h.run_steps(2);
     h.get_by_label_contains("오류로 멈췄습니다");
+}
+
+/// 느린 프레임에 키가 몰려도 누른 순서대로, 보고 있던 묶음에 적용한다.
+#[test]
+fn keys_pressed_in_one_frame_apply_in_order() {
+    let f = sample();
+    let mut h = open(&f);
+    for key in [Key::Num2, Key::Enter, Key::Space, Key::ArrowDown] {
+        // `key_press`는 키마다 프레임을 나누므로 직접 넣는다.
+        h.input_mut().events.push(eframe::egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+    }
+    h.step();
+    h.step();
+    let session = app(&mut h).session.as_ref().unwrap();
+    assert_eq!(session.selected, Some(2));
+    let kept = |id| -> Vec<bool> {
+        let files = session.db.files(id).unwrap();
+        files.iter().map(|f| f.keep).collect()
+    };
+    assert_eq!(kept(2), [false, true, false]);
+    assert_eq!(kept(3), [true, false]);
+    assert_eq!(kept(1), [false, false]);
+}
+
+#[test]
+fn enter_works_when_the_first_file_is_gone() {
+    let f = sample();
+    let report = f.report();
+    std::fs::remove_file(f.root().join("a/바다.jpg")).unwrap();
+    let mut h = harness(&f);
+    h.step();
+    let ctx = h.ctx.clone();
+    app(&mut h).open_path(&ctx, &report);
+    settle(&mut h);
+    let session = app(&mut h).session.as_mut().unwrap();
+    let n = session.ids.iter().position(|id| *id == 2).unwrap();
+    session.select(n).unwrap();
+    press(&mut h, Key::Enter);
+    let session = app(&mut h).session.as_ref().unwrap();
+    let files = session.db.files(2).unwrap();
+    assert_eq!(files.iter().position(|f| f.keep), Some(1));
+    // 없어진 파일을 가리키고 엔터를 누르면 이유를 알려 준다.
+    session.db.keep_only(2, &[]).unwrap();
+    let session = app(&mut h).session.as_mut().unwrap();
+    session.select(n).unwrap();
+    session.focus(0);
+    press(&mut h, Key::Enter);
+    h.get_by_label_contains("남길 수 없습니다");
+}
+
+#[test]
+fn missing_recent_results_leave_the_list_when_opened() {
+    let f = sample();
+    let mut h = harness(&f);
+    h.step();
+    let gone = f.root().join("옛 결과.falclone");
+    app(&mut h).settings.add_recent(&gone);
+    h.run_steps(2);
+    h.get_by_label("옛 결과").click();
+    h.run_steps(3);
+    h.get_by_label_contains("없는 파일");
+    assert!(app(&mut h).settings.recent.is_empty());
 }

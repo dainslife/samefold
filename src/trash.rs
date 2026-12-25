@@ -10,6 +10,12 @@ pub trait Trash: Send + Sync {
     /// 휴지통으로 옮긴다. 옮긴 위치를 바로 알 수 있으면 돌려준다.
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>>;
 
+    /// 이 파일이 있는 디스크에서 휴지통을 쓸 수 있는지. 미리 보기에서 확인한다.
+    fn ready(&self, path: &Path) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// 위치를 바로 알 수 없었던 파일들의 휴지통 경로를 한꺼번에 찾는다.
     /// `since`(유닉스 초) 이후에 버린 것만 본다.
     fn locate(&self, originals: &[PathBuf], since: i64) -> Result<Vec<Option<PathBuf>>> {
@@ -62,8 +68,11 @@ impl Trash for SystemTrash {
 #[cfg(not(target_os = "macos"))]
 impl Trash for SystemTrash {
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>> {
-        let home = dirs::data_dir().context("휴지통 위치를 알 수 없음")?;
-        freedesktop::trash(path, &home.join("Trash")).map(Some)
+        freedesktop::trash(path, &freedesktop::home()?).map(Some)
+    }
+
+    fn ready(&self, path: &Path) -> Result<()> {
+        freedesktop::folder_for(path, &freedesktop::home()?).map(|_| ())
     }
 
     fn locate(&self, originals: &[PathBuf], since: i64) -> Result<Vec<Option<PathBuf>>> {
@@ -74,12 +83,18 @@ impl Trash for SystemTrash {
                 continue;
             }
             let info = PathBuf::from(&item.id);
-            let Some(place) = info
-                .file_stem()
-                .and_then(|name| Some(info.parent()?.parent()?.join("files").join(name)))
-            else {
+            let files = info
+                .parent()
+                .and_then(Path::parent)
+                .map(|f| f.join("files"));
+            // 다른 사용자가 만든 휴지통에 적힌 말은 믿지 않는다.
+            let Some(files) = files.filter(|f| freedesktop::is_own(f)) else {
                 continue;
             };
+            let Some(name) = info.file_stem() else {
+                continue;
+            };
+            let place = files.join(name);
             let entry = found.entry(item.original_path()).or_default();
             if item.time_deleted >= entry.0 {
                 *entry = (item.time_deleted, place);
@@ -96,6 +111,7 @@ impl Trash for SystemTrash {
 /// 지우는** 경우가 있어 쓰지 않는다. 여기서는 이름만 바꾸고, 안 되면 실패한다.
 #[cfg(not(target_os = "macos"))]
 mod freedesktop {
+    use std::ffi::{OsStr, OsString};
     use std::fs::DirBuilder;
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
@@ -105,17 +121,40 @@ mod freedesktop {
 
     use super::*;
 
+    pub fn home() -> Result<PathBuf> {
+        let data = dirs::data_dir().context("휴지통 위치를 알 수 없음")?;
+        Ok(data.join("Trash"))
+    }
+
     pub fn trash(path: &Path, home: &Path) -> Result<PathBuf> {
+        let (folder, top) = folder_for(path, home)?;
+        // 디스크의 휴지통에는 그 디스크 안에서의 경로를 적는다.
+        let shown = match &top {
+            Some(top) => path.strip_prefix(top)?,
+            None => path,
+        };
+        move_into(&folder, path, shown).context("휴지통으로 옮길 수 없음")
+    }
+
+    /// 이 파일을 보낼 휴지통. 홈과 다른 디스크면 그 디스크가 연결된 폴더도 돌려준다.
+    pub fn folder_for(path: &Path, home: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
         let top = mount_root(path).context("디스크를 확인할 수 없음")?;
         let near = home.ancestors().find(|p| p.exists());
-        let at_home = near.is_some_and(|p| mount_root(&p.join("x")).is_ok_and(|t| t == top));
-        if at_home {
-            return move_into(home, path, path).context("휴지통으로 옮길 수 없음");
+        if let Some(near) = near
+            && mount_root(&near.join("x")).is_ok_and(|t| t == top)
+        {
+            // sudo로 실행하면 다른 사람의 홈일 수 있다.
+            if near.metadata()?.uid() != uid() {
+                bail!("홈의 휴지통이 다른 사용자의 것임: {}", near.display());
+            }
+            return Ok((home.to_owned(), None));
         }
-        let shown = path.strip_prefix(&top)?;
-        volume_trash(&top)
-            .and_then(|folder| move_into(&folder, path, shown))
-            .context("이 디스크에는 휴지통을 쓸 수 없어 보내지 않음")
+        let folder = volume_trash(&top).context("이 디스크에는 휴지통을 쓸 수 없음")?;
+        Ok((folder, Some(top)))
+    }
+
+    fn uid() -> u32 {
+        rustix::process::getuid().as_raw()
     }
 
     /// 파일이 있는 디스크가 연결된 폴더. 상위 폴더의 심볼릭 링크를 풀고 찾는다.
@@ -148,18 +187,18 @@ mod freedesktop {
 
     /// 관리자가 만든 `.Trash/사용자`가 있으면 그것을, 아니면 `.Trash-사용자`를 쓴다.
     pub fn volume_trash(top: &Path) -> io::Result<PathBuf> {
-        let uid = rustix::process::getuid().as_raw();
+        let uid = uid();
         let shared = top.join(".Trash");
         let sticky = |m: std::fs::Metadata| m.is_dir() && m.permissions().mode() & 0o1000 != 0;
         if shared.symlink_metadata().is_ok_and(sticky) {
             let own = shared.join(uid.to_string());
-            if make_private(&own).is_ok() && is_own(&own, uid) {
+            if make_private(&own).is_ok() && is_own(&own) {
                 return Ok(own);
             }
         }
         let own = top.join(format!(".Trash-{uid}"));
         make_private(&own)?;
-        match is_own(&own, uid) {
+        match is_own(&own) {
             true => Ok(own),
             false => Err(io::Error::other(
                 "디스크의 휴지통 폴더가 다른 사용자의 것으로 보임",
@@ -169,23 +208,47 @@ mod freedesktop {
 
     /// 내 것으로 보이는 진짜 폴더인지. 폴더 주인은 안의 파일을 지울 수 있다.
     /// 주인을 구분하지 않게 연결한 디스크에서는 남의 것과 구별할 수 없으므로 쓰지 않는다.
-    fn is_own(folder: &Path, uid: u32) -> bool {
+    pub fn is_own(folder: &Path) -> bool {
         let meta = folder.symlink_metadata();
-        meta.is_ok_and(|m| m.is_dir() && m.uid() == uid)
+        meta.is_ok_and(|m| m.is_dir() && m.uid() == uid())
     }
 
+    /// 나만 쓸 수 있는 폴더를 만든다. 이미 있는 내 폴더에 다른 사람이 쓸 수 있으면 막는다.
+    /// 권한이 없는 파일 시스템(FAT)에서는 막을 수 없지만, 거기서는 어느 파일이나 마찬가지다.
     fn make_private(folder: &Path) -> io::Result<()> {
         match DirBuilder::new().mode(0o700).create(folder) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            result => result,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            result => return result,
         }
+        let mode = folder.symlink_metadata()?.permissions().mode();
+        if is_own(folder) && mode & 0o022 != 0 {
+            let _ = std::fs::set_permissions(folder, PermissionsExt::from_mode(0o700));
+        }
+        Ok(())
+    }
+
+    /// 휴지통 안에서 쓸 이름. 뒤에 `.번호.trashinfo`가 붙어도 255바이트를 넘지 않게 자른다.
+    /// 원래 이름은 정보 파일에 있다.
+    fn short_name(name: &OsStr) -> OsString {
+        let mut end = name.len().min(225);
+        let bytes = name.as_bytes();
+        while end < bytes.len() && end > 200 && bytes[end] & 0xc0 == 0x80 {
+            end -= 1; // 글자 중간
+        }
+        OsStr::from_bytes(&bytes[..end]).to_owned()
     }
 
     /// 정보 파일을 먼저 만들어 이름을 차지한 다음 옮긴다. `shown`은 정보 파일에 적을 원래 경로.
     pub fn move_into(folder: &Path, path: &Path, shown: &Path) -> io::Result<PathBuf> {
         let (files, infos) = (folder.join("files"), folder.join("info"));
-        for dir in [&files, &infos] {
-            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        if let Some(parent) = folder.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        for dir in [folder, &files, &infos] {
+            make_private(dir)?;
+        }
+        if !is_own(&files) || !is_own(&infos) {
+            return Err(io::Error::other("휴지통 안의 폴더가 내 것이 아님"));
         }
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let mut text = b"[Trash Info]\nPath=".to_vec();
@@ -200,7 +263,7 @@ mod freedesktop {
         let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
         writeln!(text, "\nDeletionDate={now}")?;
         for n in 1_u64.. {
-            let mut candidate = name.to_os_string();
+            let mut candidate = short_name(name);
             if n > 1 {
                 candidate.push(format!(".{n}"));
             }
@@ -316,7 +379,7 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    use super::freedesktop::{is_mount_root, mount_root, move_into, volume_trash};
+    use super::freedesktop::{folder_for, is_mount_root, mount_root, move_into, volume_trash};
     use super::*;
 
     /// 다른 디스크로는 복사하지도, 원본을 지우지도 않는다.
@@ -363,6 +426,55 @@ mod tests {
         std::fs::set_permissions(&own, PermissionsExt::from_mode(0o777)).unwrap();
         if std::os::unix::fs::chown(&own, Some(uid + 1), None).is_ok() {
             assert!(volume_trash(dir.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn long_names_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["가".repeat(84), "a".repeat(255)] {
+            let file = dir.path().join(&name);
+            std::fs::write(&file, &name).unwrap();
+            let place = move_into(&dir.path().join("t"), &file, &file).unwrap();
+            assert!(place.file_name().unwrap().to_str().is_some());
+            restore(&place, &file).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn keeps_others_out_of_an_existing_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("Trash");
+        let open = |p: &Path| std::fs::set_permissions(p, PermissionsExt::from_mode(0o777));
+        std::fs::create_dir_all(trash.join("files")).unwrap();
+        open(&trash).unwrap();
+        open(&trash.join("files")).unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "a").unwrap();
+        let place = move_into(&trash, &file, &file).unwrap();
+        for folder in [&trash, &trash.join("files")] {
+            let mode = folder.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        restore(&place, &file).unwrap();
+        // `files`가 다른 곳을 가리키는 링크면 보내지 않는다.
+        std::fs::remove_dir(trash.join("files")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), trash.join("files")).unwrap();
+        assert!(move_into(&trash, &file, &file).is_err() && file.exists());
+    }
+
+    #[test]
+    fn does_not_use_the_home_trash_of_someone_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, home) = (dir.path().join("a"), dir.path().join("home"));
+        std::fs::write(&file, "a").unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let trash = home.join("share/Trash");
+        assert!(folder_for(&file, &trash).is_ok());
+        // 주인을 바꾸려면 관리자 권한이 필요하다.
+        if std::os::unix::fs::chown(&home, Some(12345), None).is_ok() {
+            assert!(folder_for(&file, &trash).is_err());
         }
     }
 }

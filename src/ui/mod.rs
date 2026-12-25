@@ -11,10 +11,11 @@ pub mod widgets;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use eframe::egui::{self, CentralPanel, Context, Key, Modifiers, Panel, RichText, Ui};
+use eframe::egui::{self, CentralPanel, Context, Event, Key, Modifiers, Panel, RichText, Ui};
 
 use dialogs::{Dialog, HistoryView, Shared, add_folder};
 pub use session::{Detail, Session};
@@ -93,6 +94,8 @@ pub struct App {
     pub session: Option<Session>,
     previews: Previews,
     pub protection: Protection,
+    /// 다른 스레드에서 심볼릭 링크를 풀고 있는 보호 폴더
+    resolving: Option<Receiver<Protection>>,
     /// 비슷한 이미지를 찾을 때 들어가지 않을 곳
     pub skip: Protection,
     pub trash: Arc<dyn Trash>,
@@ -111,8 +114,9 @@ impl App {
             style.spacing.interact_size.y = 26.0;
         });
         let (settings, problem) = Settings::load(&data_dir);
-        Self {
-            protection: Protection::new(&settings.protected),
+        let mut app = Self {
+            protection: Protection::unresolved(&settings.protected),
+            resolving: None,
             skip: Protection::new(&[]),
             previews: Previews::new(ctx),
             settings,
@@ -128,7 +132,20 @@ impl App {
                 since: Instant::now(),
                 undo: None,
             }),
-        }
+        };
+        app.resolve_protection(ctx);
+        app
+    }
+
+    /// 보내기 직전에도 다시 풀지만, 화면의 보호 표시도 맞아야 한다.
+    fn resolve_protection(&mut self, ctx: &Context) {
+        let (tx, rx) = channel();
+        let (protection, ctx) = (self.protection.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(protection.refreshed());
+            ctx.request_repaint();
+        });
+        self.resolving = Some(rx);
     }
 
     /// 창을 닫을 때: 하던 일을 멈추고 끝나기를 기다린다. fclones를 남기거나
@@ -149,6 +166,12 @@ impl App {
     /// 결과 파일은 바로 열고, fclones JSON 보고서는 가져와서 연다.
     pub fn open_path(&mut self, ctx: &Context, path: &Path) {
         if self.busy() {
+            return;
+        }
+        if !path.exists() {
+            self.settings.recent.retain(|p| p != path);
+            let error = anyhow::anyhow!("결과 파일을 열 수 없음: 없는 파일 {}", path.display());
+            self.report(Err(error));
             return;
         }
         if path.extension().is_some_and(|e| e == EXTENSION) {
@@ -253,15 +276,12 @@ impl App {
                         list: ListState::default(),
                     });
                 }
+                // 무엇을 옮겼는지부터 알린다. 결과 파일을 다시 읽지 못해도 되돌릴 수 있어야 한다.
                 Outcome::Executed(done) => {
-                    self.with_session(Session::reload)?;
                     self.executed(done);
+                    self.reload_after_moving();
                 }
                 Outcome::Restored(done) => {
-                    self.with_session(Session::reload)?;
-                    if matches!(self.dialog, Some(Dialog::History(_))) {
-                        self.show_history()?;
-                    }
                     let mut text = format!("{}개를 되돌렸습니다.", format::count(done.files));
                     if let Some(first) = done.errors.first() {
                         text += &format!(
@@ -269,7 +289,17 @@ impl App {
                             format::count(done.failed)
                         );
                     }
+                    if let Some(reason) = &done.unrecorded {
+                        text += &format!(" 되돌린 것을 기록하지 못했습니다: {reason}");
+                    }
                     self.notify(text);
+                    if let Some(notice) = &mut self.notice {
+                        notice.error = done.failed > 0 || done.unrecorded.is_some();
+                    }
+                    self.reload_after_moving();
+                    if matches!(self.dialog, Some(Dialog::History(_))) {
+                        self.show_history()?;
+                    }
                 }
                 Outcome::Saved(path) => {
                     self.settings.add_recent(&path);
@@ -280,6 +310,15 @@ impl App {
             Ok(())
         });
         self.report(result);
+    }
+
+    fn reload_after_moving(&mut self) {
+        if let Err(error) = self.with_session(Session::reload)
+            && let Some(notice) = &mut self.notice
+        {
+            notice.text += &format!(" 결과를 다시 읽지 못했습니다: {error:#}");
+            notice.error = true;
+        }
     }
 
     fn executed(&mut self, done: Executed) {
@@ -306,7 +345,7 @@ impl App {
         self.notify(text);
         if let Some(notice) = &mut self.notice {
             notice.undo = done.run.filter(|_| done.files > 0);
-            notice.error = done.stopped.is_some();
+            notice.error = done.stopped.is_some() || done.failed > 0;
         }
     }
 
@@ -346,12 +385,17 @@ impl App {
 
     fn preview(&mut self, ctx: &Context) {
         let Some(session) = &self.session else { return };
+        if session.totals.decided_groups == 0 {
+            return;
+        }
         let (path, protection) = (session.db.path().to_owned(), self.protection.clone());
+        let trash = self.trash.clone();
         self.start(ctx, "미리 보기", move |state| {
             state.set_stage("고른 묶음 확인", Unit::Items);
             let db = db::Db::open(&path)?;
             Ok(Outcome::Planned(cleanup::plan(
                 &db,
+                trash.as_ref(),
                 &protection,
                 &state.progress,
             )?))
@@ -437,9 +481,9 @@ impl App {
                 for folder in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
                     add_folder(&mut self.settings.protected, folder);
                 }
-                self.protection_changed()
+                self.protection_changed(ctx)
             }
-            Action::ProtectedChanged => self.protection_changed(),
+            Action::ProtectedChanged => self.protection_changed(ctx),
             Action::PickPreferred => {
                 for folder in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
                     add_folder(&mut self.settings.preferred, folder);
@@ -507,8 +551,9 @@ impl App {
         self.report(result);
     }
 
-    fn protection_changed(&mut self) -> Result<()> {
-        self.protection = Protection::new(&self.settings.protected);
+    fn protection_changed(&mut self, ctx: &Context) -> Result<()> {
+        self.protection = Protection::unresolved(&self.settings.protected);
+        self.resolve_protection(ctx);
         self.settings.save(&self.data_dir)
     }
 
@@ -548,75 +593,57 @@ impl App {
         });
     }
 
-    fn shortcuts(&mut self, ctx: &Context, actions: &mut Vec<Action>) {
-        if self.busy() || self.dialog.is_some() {
-            return;
-        }
-        let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if pressed(Modifiers::COMMAND, Key::O) {
-            actions.push(Action::PickOpen);
-        }
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        if pressed(Modifiers::COMMAND, Key::S) {
-            actions.push(Action::PickSaveAs);
-        }
-        if pressed(Modifiers::COMMAND, Key::F) {
-            session.focus_search = true;
-        }
-        if pressed(Modifiers::COMMAND, Key::Backspace) && session.totals.decided_groups > 0 {
-            actions.push(Action::Preview);
-        }
-        if ctx.egui_wants_keyboard_input() || ctx.any_popup_open() {
-            return;
-        }
-        for (key, delta) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
-            if pressed(Modifiers::NONE, key) {
-                session.move_focus(delta);
+    /// 누른 순서대로 바로 처리한다. 한 프레임에 여러 키가 들어와도 `2` 다음의 엔터가
+    /// 다음 묶음에 적용되는 일이 없다.
+    fn shortcuts(&mut self, ctx: &Context) {
+        loop {
+            if self.busy() || self.dialog.is_some() {
+                return;
             }
-        }
-        let cursor = session.detail.as_ref().map_or(0, |d| d.cursor);
-        if pressed(Modifiers::NONE, Key::Space) {
-            actions.push(Action::ToggleKeep(cursor));
-        }
-        if pressed(Modifiers::NONE, Key::Enter) {
-            actions.push(Action::AcceptAndNext);
-        }
-        if pressed(Modifiers::NONE, Key::X) {
-            actions.push(Action::ClearKeeps);
-        }
-        let digits = [
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-            Key::Num8,
-            Key::Num9,
-        ];
-        for (n, key) in digits.into_iter().enumerate() {
-            if pressed(Modifiers::NONE, key) {
-                actions.push(Action::ToggleKeep(n));
-            }
-        }
-        let steps = [
-            (Key::ArrowDown, 1),
-            (Key::J, 1),
-            (Key::ArrowUp, -1),
-            (Key::K, -1),
-            (Key::PageDown, 10),
-            (Key::PageUp, -10),
-            (Key::Home, isize::MIN + 1),
-            (Key::End, isize::MAX),
-        ];
-        for (key, delta) in steps {
-            if pressed(Modifiers::NONE, key)
-                && let Err(error) = session.move_selection(delta)
-            {
-                actions.push(Action::Error(format!("{error:#}")));
+            let typing = ctx.egui_wants_keyboard_input() || ctx.any_popup_open();
+            let open = self.session.is_some();
+            let action = ctx.input_mut(|input| {
+                let mut found = None;
+                input.events.retain(|event| {
+                    if found.is_some() {
+                        return true;
+                    }
+                    if let Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } = event
+                    {
+                        found = shortcut(*key, *modifiers, open, typing);
+                    }
+                    found.is_none()
+                });
+                found
+            });
+            match action {
+                Some(Shortcut::Action(action)) => self.handle(ctx, action),
+                Some(Shortcut::Toggle) => {
+                    let detail = self.session.as_ref().and_then(|s| s.detail.as_ref());
+                    if let Some(cursor) = detail.map(|d| d.cursor) {
+                        self.handle(ctx, Action::ToggleKeep(cursor));
+                    }
+                }
+                Some(Shortcut::File(delta)) => {
+                    if let Some(session) = &mut self.session {
+                        session.move_focus(delta);
+                    }
+                }
+                Some(Shortcut::Group(delta)) => {
+                    let result = self.with_session(|s| s.move_selection(delta));
+                    self.report(result);
+                }
+                Some(Shortcut::Search) => {
+                    if let Some(session) = &mut self.session {
+                        session.focus_search = true;
+                    }
+                }
+                None => return,
             }
         }
     }
@@ -625,6 +652,14 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut actions = vec![];
 
+        // 키는 방금까지 화면에 보이던 묶음에 대한 것이다. 목록이나 결과가 바뀌기 전에 처리한다.
+        self.shortcuts(&ctx);
+        if let Some(resolved) = self.resolving.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.resolving = None;
+            if resolved.same_given(&self.protection) {
+                self.protection = resolved;
+            }
+        }
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             self.finish(&ctx, result);
@@ -643,7 +678,6 @@ impl App {
             }
         }
         self.previews.poll(&ctx);
-        self.shortcuts(&ctx, &mut actions);
         if let Some(session) = &mut self.session
             && let Err(error) = session.update_list(&ctx)
         {
@@ -698,7 +732,8 @@ impl App {
         let (mut close, mut undo) = (false, None);
         Panel::bottom("notice").show(ui, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            // 경로가 길면 여러 줄로. 뒤에 어떻게 해야 하는지가 적혀 있다.
+            ui.horizontal_wrapped(|ui| {
                 close = ui.button("닫기").clicked();
                 if let Some(run) = notice.undo
                     && ui.button("되돌리기").clicked()
@@ -762,6 +797,61 @@ impl App {
             }
         });
     }
+}
+
+enum Shortcut {
+    Action(Action),
+    /// 가리킨 파일을 남기거나 취소
+    Toggle,
+    /// 파일 사이를 이동
+    File(isize),
+    /// 묶음 사이를 이동
+    Group(isize),
+    Search,
+}
+
+/// `open`: 결과가 열려 있음. `typing`: 글자를 입력하는 중이라 글자 키는 쓰지 않는다.
+fn shortcut(key: Key, modifiers: Modifiers, open: bool, typing: bool) -> Option<Shortcut> {
+    if modifiers.matches_logically(Modifiers::COMMAND) {
+        return match key {
+            Key::O => Some(Shortcut::Action(Action::PickOpen)),
+            Key::S if open => Some(Shortcut::Action(Action::PickSaveAs)),
+            Key::F if open => Some(Shortcut::Search),
+            Key::Backspace if open && !typing => Some(Shortcut::Action(Action::Preview)),
+            _ => None,
+        };
+    }
+    if typing || !open || !modifiers.matches_logically(Modifiers::NONE) {
+        return None;
+    }
+    let digits = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    if let Some(n) = digits.iter().position(|d| *d == key) {
+        return Some(Shortcut::Action(Action::ToggleKeep(n)));
+    }
+    Some(match key {
+        Key::Space => Shortcut::Toggle,
+        Key::Enter => Shortcut::Action(Action::AcceptAndNext),
+        Key::X => Shortcut::Action(Action::ClearKeeps),
+        Key::ArrowRight => Shortcut::File(1),
+        Key::ArrowLeft => Shortcut::File(-1),
+        Key::ArrowDown | Key::J => Shortcut::Group(1),
+        Key::ArrowUp | Key::K => Shortcut::Group(-1),
+        Key::PageDown => Shortcut::Group(10),
+        Key::PageUp => Shortcut::Group(-10),
+        Key::Home => Shortcut::Group(isize::MIN + 1),
+        Key::End => Shortcut::Group(isize::MAX),
+        _ => return None,
+    })
 }
 
 fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {

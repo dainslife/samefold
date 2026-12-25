@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use eframe::egui::Context;
 
 use super::widgets::ListState;
@@ -136,6 +136,7 @@ impl Session {
             recommended,
             cursor: cursor
                 .or(recommended)
+                .or_else(|| files.iter().position(|f| f.state == FileState::Present))
                 .unwrap_or(0)
                 .min(files.len().saturating_sub(1)),
             files,
@@ -187,7 +188,10 @@ impl Session {
                 return Ok(());
             };
             if file.state != FileState::Present {
-                return Ok(());
+                if detail.files.iter().all(|f| f.state != FileState::Present) {
+                    return self.move_selection(1);
+                }
+                bail!("이 파일은 없거나 바뀌어서 남길 수 없습니다. 다른 파일을 고르세요.");
             }
             self.db.keep_only(detail.group.id, &[file.id])?;
             self.after_choice()?;

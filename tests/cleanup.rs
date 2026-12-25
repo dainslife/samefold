@@ -38,7 +38,7 @@ impl Setup {
     }
 
     fn plan(&self, protection: &Protection) -> cleanup::Plan {
-        cleanup::plan(&self.db, protection, &Progress::default()).unwrap()
+        cleanup::plan(&self.db, &self.trash, protection, &Progress::default()).unwrap()
     }
 
     fn execute(&self, protection: &Protection) -> Executed {
@@ -155,7 +155,13 @@ fn hard_links_and_symlinked_folders_are_the_same_file() {
     let db = falclone::db::import(&report, &target, baseline, &Progress::default()).unwrap();
     let files = db.files(4).unwrap();
     db.keep_only(4, &[files[0].id]).unwrap();
-    let plan = cleanup::plan(&db, &open(), &Progress::default()).unwrap();
+    let plan = cleanup::plan(
+        &db,
+        &FolderTrash("없음".into()),
+        &open(),
+        &Progress::default(),
+    )
+    .unwrap();
     assert_eq!((plan.files, plan.skipped), (0, vec![(Skip::SameFile, 2)]));
 }
 
@@ -470,6 +476,11 @@ fn a_run_that_breaks_midway_still_reports_what_it_moved() {
     let progress = Progress::default();
     let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
     assert!(done.run.is_some() && done.stopped.is_some());
+    let reason = done.stopped.unwrap();
+    assert!(
+        reason.contains("휴지통/1"),
+        "되돌릴 수 있게 위치를 알린다: {reason}"
+    );
     assert_eq!(done.files, 1, "기록에 실패한 파일도 옮긴 것으로 센다");
     assert!(s.exists("c/1"), "기록하지 못하면 더 옮기지 않는다");
 }
@@ -486,4 +497,75 @@ fn does_not_save_over_a_result_that_was_not_closed() {
     std::fs::remove_file(&log).unwrap();
     s.db.save_as(&target).unwrap();
     assert_eq!(Db::open(&target).unwrap().totals().unwrap().groups, 3);
+}
+
+#[test]
+fn restore_goes_on_when_the_result_cannot_be_written() {
+    let s = setup(sample());
+    s.keep(1, &[0]);
+    s.plan(&open());
+    let run = s.execute(&open()).run.unwrap();
+    let conn = rusqlite::Connection::open(s.db.path()).unwrap();
+    conn.execute_batch("DROP TABLE grp").unwrap();
+    let items = s.history.item_ids(run).unwrap();
+    let back = cleanup::restore(&s.history, &s.trash, &items, &Progress::default()).unwrap();
+    assert_eq!((back.files, back.failed), (2, 0));
+    assert!(back.unrecorded.is_some() && s.exists("b/1") && s.exists("c/1"));
+}
+
+#[test]
+fn hard_links_count_as_one_file() {
+    let mut f = Fixture::new();
+    f.group("123456", &[("원본", 1), ("a", 1), ("b", 1), ("c", 1)]);
+    let (root, report) = (f.root(), f.report());
+    for name in ["b", "c"] {
+        std::fs::remove_file(root.join(name)).unwrap();
+        std::fs::hard_link(root.join("a"), root.join(name)).unwrap();
+    }
+    let baseline = falclone::db::Baseline::ReportTime;
+    let target = root.join("s.falclone");
+    let db = falclone::db::import(&report, &target, baseline, &Progress::default()).unwrap();
+    assert_eq!(
+        (db.group(1).unwrap().waste, db.group(1).unwrap().active),
+        (6, 4)
+    );
+    let files = db.files(1).unwrap();
+    db.keep_only(1, &[files[0].id]).unwrap();
+    assert_eq!(db.group(1).unwrap().waste, 6);
+    let plan = cleanup::plan(
+        &db,
+        &FolderTrash("없음".into()),
+        &open(),
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!((plan.files, plan.bytes), (3, 6));
+    // 하드 링크를 구분하지 않던 결과 파일도 열린다.
+    drop(db);
+    let conn = rusqlite::Connection::open(&target).unwrap();
+    conn.execute_batch("ALTER TABLE file DROP COLUMN twin")
+        .unwrap();
+    drop(conn);
+    let db = Db::open(&target).unwrap();
+    db.keep_only(1, &[]).unwrap();
+    assert_eq!(db.group(1).unwrap().waste, 18);
+}
+
+struct NotHere;
+impl Trash for NotHere {
+    fn trash(&self, _: &Path) -> anyhow::Result<Option<PathBuf>> {
+        bail!("휴지통 없음")
+    }
+
+    fn ready(&self, _: &Path) -> anyhow::Result<()> {
+        bail!("휴지통 없음")
+    }
+}
+
+#[test]
+fn the_preview_says_when_the_disk_has_no_trash() {
+    let s = setup(sample());
+    s.keep(1, &[0]);
+    let plan = cleanup::plan(&s.db, &NotHere, &open(), &Progress::default()).unwrap();
+    assert_eq!((plan.files, plan.skipped), (0, vec![(Skip::NoTrash, 2)]));
 }

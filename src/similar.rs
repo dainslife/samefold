@@ -576,6 +576,7 @@ fn describe(
             size: todo.size,
             mtime: Some(todo.mtime),
             state,
+            identity: now.identity,
             photo,
         }
     });

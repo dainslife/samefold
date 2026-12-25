@@ -1,14 +1,15 @@
 //! 미리 보기(계획) → 휴지통 → 되돌리기
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
 
-use crate::db::{Db, FileState, Progress};
+use crate::db::{Db, FileRow, FileState, Progress};
 use crate::history::{History, Item, ItemState};
 use crate::paths;
-use crate::safety::{self, Protection, Skip};
+use crate::safety::{self, Checked, Protection, Skip};
 use crate::trash::{self, Trash};
 
 const MAX_ERRORS: usize = 100;
@@ -36,25 +37,42 @@ impl Plan {
 }
 
 /// 아무것도 옮기지 않고 무엇을 보낼지 정한다. 실제로 보낼 때와 같은 검사를 한다.
-pub fn plan(db: &Db, protection: &Protection, progress: &Progress) -> Result<Plan> {
+pub fn plan(
+    db: &Db,
+    trash: &dyn Trash,
+    protection: &Protection,
+    progress: &Progress,
+) -> Result<Plan> {
     let protection = &protection.refreshed();
     let groups = db.decided_groups()?;
     progress.total.store(groups.len() as u64, Ordering::Relaxed);
     let mut plan = Plan::default();
+    // 디스크마다 한 번만 확인한다.
+    let mut usable: HashMap<u64, bool> = HashMap::new();
     db.in_transaction(|| {
         db.clear_plan()?;
         let mut seq = 0;
         for id in groups {
             progress.check()?;
             let files = db.files(id)?;
+            let mut counted = HashSet::new();
             for file in files
                 .iter()
                 .filter(|f| !f.keep && f.state == FileState::Present)
             {
-                let reason = match safety::check(file, &files, protection) {
-                    Ok(_) => {
+                let checked = safety::check(file, &files, protection).and_then(|checked| {
+                    let ready = usable
+                        .entry(checked.identity().0)
+                        .or_insert_with(|| trash.ready(&checked.path).is_ok());
+                    ready.then_some(checked).ok_or(Skip::NoTrash)
+                });
+                let reason = match checked {
+                    Ok(checked) => {
                         plan.files += 1;
-                        plan.bytes += file.size;
+                        // 하드 링크는 여러 개라도 한 파일의 용량이다.
+                        if counted.insert(checked.identity()) {
+                            plan.bytes += file.size;
+                        }
                         0
                     }
                     Err(skip) => {
@@ -105,9 +123,11 @@ pub fn execute(
     let scan = paths::encode(db.path());
     let mut out = Executed::default();
     let mut unknown: Vec<(i64, PathBuf)> = vec![];
+    let mut unwritten: Option<(i64, Option<String>)> = None;
 
     let result = (|| {
         let mut group = (0, vec![]);
+        let mut counted = HashSet::new();
         for (file_id, group_id) in planned {
             if progress.cancel.load(Ordering::Relaxed) {
                 out.cancelled = true;
@@ -115,19 +135,15 @@ pub fn execute(
             }
             if group.0 != group_id {
                 group = (group_id, db.files(group_id)?);
+                counted.clear();
             }
             let Some(index) = group.1.iter().position(|f| f.id == file_id && !f.keep) else {
                 out.skipped += 1;
                 continue;
             };
             let file = group.1[index].clone();
-            let checked = safety::check(&file, &group.1, protection).and_then(|c| {
-                // 내용 비교는 오래 걸리므로, 비교하는 사이에 바뀌지 않았는지 다시 본다.
-                match compare {
-                    true if !c.same_content(&progress.cancel) => Err(Skip::Different),
-                    true => safety::check(&file, &group.1, protection),
-                    false => Ok(c),
-                }
+            let checked = confirm(&file, &group.1, protection, |c| {
+                !compare || c.same_content(&progress.cancel)
             });
             // 확인하는 데 오래 걸렸을 수 있다. 그사이 취소했으면 옮기지 않는다.
             if progress.cancel.load(Ordering::Relaxed) {
@@ -158,7 +174,7 @@ pub fn execute(
             // 기록하지 못하면 옮기지 않는다.
             let item = history.begin_item(run, &file.path, file.size, file.mtime.unwrap_or(0))?;
             let moved = trash.trash(&checked.path);
-            let gone = checked.path.symlink_metadata().is_err();
+            let gone = is_gone(&checked.path);
             match moved {
                 Err(error) if !gone => {
                     let error = format!("{error:#}");
@@ -189,12 +205,19 @@ pub fn execute(
                     // 이미 옮겼으므로, 아래의 기록이 실패해도 보낸 것으로 센다.
                     group.1[index].state = FileState::Trashed;
                     out.files += 1;
-                    out.bytes += file.size;
+                    if counted.insert(checked.identity()) {
+                        out.bytes += file.size;
+                    }
                     if place.is_none() {
                         unknown.push((item, checked.path));
                     }
                     let place = place.map(|p| paths::encode(&p));
-                    history.finish_item(item, ItemState::Trashed, place.as_deref(), None)?;
+                    let written =
+                        history.finish_item(item, ItemState::Trashed, place.as_deref(), None);
+                    if written.is_err() {
+                        unwritten = Some((item, place));
+                    }
+                    written?;
                     db.set_state(file.id, group_id, FileState::Trashed)?;
                 }
             }
@@ -204,6 +227,20 @@ pub fn execute(
     })();
 
     // 도중에 오류가 나도 이미 옮긴 파일의 휴지통 위치는 찾아 적는다.
+    let result = match unwritten {
+        // 위치를 모르면 되돌릴 수 없으므로 한 번 더 적어 보고, 안 되면 화면에라도 남긴다.
+        Some((item, place)) => result.map_err(|error| {
+            let state = ItemState::Trashed;
+            match history.finish_item(item, state, place.as_deref(), None) {
+                Ok(()) => error,
+                Err(_) => {
+                    let place = place.as_deref().map_or("알 수 없음".into(), paths::display);
+                    error.context(format!("마지막 파일의 휴지통 위치: {place}"))
+                }
+            }
+        }),
+        None => result,
+    };
     let located = record_locations(history, trash, &unknown, started.timestamp());
     if let Err(error) = result.and(located) {
         // 이미 옮긴 파일이 있을 수 있으므로 무엇을 했는지도 함께 알린다.
@@ -213,6 +250,36 @@ pub fn execute(
         out.stopped = Some(format!("{error:#}"));
     }
     Ok(out)
+}
+
+/// 보내도 되는지 확인한다. 내용 비교는 오래 걸리므로 비교한 뒤에 다시 확인하고,
+/// 그사이 남길 파일이 다른 것으로 바뀌었으면 그것과도 비교한다.
+fn confirm(
+    file: &FileRow,
+    group: &[FileRow],
+    protection: &Protection,
+    mut same: impl FnMut(&Checked) -> bool,
+) -> Result<Checked, Skip> {
+    let mut checked = safety::check(file, group, protection)?;
+    for _ in group {
+        if !same(&checked) {
+            return Err(Skip::Different);
+        }
+        let again = safety::check(file, group, protection)?;
+        if again.keeper_id() == checked.keeper_id() {
+            return Ok(again);
+        }
+        checked = again;
+    }
+    Err(Skip::NoKeeper)
+}
+
+/// 정말 그 자리에서 없어졌는지. 디스크가 빠져서 볼 수 없는 것과 구분한다.
+fn is_gone(path: &Path) -> bool {
+    let missing = path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    missing && path.parent().is_some_and(Path::is_dir)
 }
 
 /// 옮겼더니 남길 파일까지 사라졌다. 곧바로 원래 자리로 되돌린다.
@@ -267,6 +334,8 @@ pub struct Restored {
     pub files: u64,
     pub failed: u64,
     pub errors: Vec<String>,
+    /// 파일은 되돌렸지만 기록이나 결과 파일에 적지 못한 이유
+    pub unrecorded: Option<String>,
 }
 
 /// 기록에 있는 파일을 원래 자리로 되돌린다. 원래 자리에 무엇이 있으면 건드리지 않는다.
@@ -292,15 +361,21 @@ pub fn restore(
         if matches!(item.state, ItemState::Trashed | ItemState::Pending) {
             match restore_one(history, trash, &item) {
                 Ok(()) => {
-                    history.finish_item(item.id, ItemState::Restored, None, None)?;
-                    if let Some(db) = &db {
-                        db.mark_restored(&item.original, item.size, item.mtime)?;
-                    }
                     out.files += 1;
+                    // 이미 되돌렸다. 적지 못해도 나머지 파일은 계속 되돌린다.
+                    let noted = history
+                        .finish_item(item.id, ItemState::Restored, None, None)
+                        .and(match &db {
+                            Some(db) => db.mark_restored(&item.original, item.size, item.mtime),
+                            None => Ok(true),
+                        });
+                    if let Err(error) = noted {
+                        out.unrecorded.get_or_insert(format!("{error:#}"));
+                    }
                 }
                 Err(error) => {
                     let error = format!("{error:#}");
-                    history.finish_item(item.id, item.state, None, Some(&error))?;
+                    let _ = history.finish_item(item.id, item.state, None, Some(&error));
                     out.failed += 1;
                     if out.errors.len() < MAX_ERRORS {
                         out.errors
@@ -339,4 +414,54 @@ fn restore_one(history: &History, trash: &dyn Trash, item: &Item) -> Result<()> 
         bail!("휴지통에 있는 파일이 기록과 다름");
     }
     trash::restore(&place, &original)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: i64, path: &Path, keep: bool) -> FileRow {
+        let meta = path.metadata().unwrap();
+        FileRow {
+            id,
+            group_id: 1,
+            path: paths::encode(path),
+            size: meta.len(),
+            mtime: Some(crate::db::mtime_ns(&meta)),
+            state: FileState::Present,
+            keep,
+        }
+    }
+
+    #[test]
+    fn compares_again_when_the_kept_file_changes_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for (name, text) in [("1", "같음"), ("2", "다름"), ("3", "같음")] {
+            std::fs::write(path(name), text).unwrap();
+        }
+        let group = [
+            row(1, &path("1"), true),
+            row(2, &path("2"), true),
+            row(3, &path("3"), false),
+        ];
+        let open = Protection::only(&[]);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut compared = 0;
+        let result = confirm(&group[2], &group, &open, |c| {
+            let same = c.same_content(&cancel);
+            compared += 1;
+            let _ = std::fs::remove_file(path("1"));
+            same
+        });
+        assert_eq!(result.unwrap_err(), Skip::Different);
+        assert_eq!(compared, 2);
+    }
+
+    #[test]
+    fn an_unreachable_disk_is_not_a_moved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_gone(&dir.path().join("없음")));
+        assert!(!is_gone(&dir.path().join("빠진 디스크/a")));
+    }
 }

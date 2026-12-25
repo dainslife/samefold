@@ -35,7 +35,12 @@ fn trashes_and_restores_with_the_system_trash() {
     db.keep_only(1, &[files[0].id]).unwrap();
     let protection = Protection::only(&[]);
     let progress = Progress::default();
-    assert_eq!(cleanup::plan(&db, &protection, &progress).unwrap().files, 2);
+    assert_eq!(
+        cleanup::plan(&db, &SystemTrash, &protection, &progress)
+            .unwrap()
+            .files,
+        2
+    );
     let done = cleanup::execute(&db, &history, &SystemTrash, &protection, &progress).unwrap();
     assert_eq!((done.files, done.failed), (2, 0), "{:?}", done.errors);
 
@@ -45,6 +50,8 @@ fn trashes_and_restores_with_the_system_trash() {
         assert_eq!(item.state, ItemState::Trashed);
         let place = falclone::paths::decode(&item.trash_path.expect("휴지통 경로")).unwrap();
         assert!(place.exists(), "{}", place.display());
+        // 휴지통 위치를 바꿨어도(XDG_DATA_HOME) 다음 스캔에서 빠진다.
+        assert!(falclone::paths::in_trash(&falclone::paths::encode(&place)));
         assert!(!falclone::paths::decode(&item.original).unwrap().exists());
     }
     let back = cleanup::restore(&history, &SystemTrash, &items, &progress).unwrap();

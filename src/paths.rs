@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow};
 use unicode_normalization::UnicodeNormalization;
@@ -61,6 +62,15 @@ pub fn in_trash(encoded: &str) -> bool {
             || (previous == "share" && part == "Trash");
         previous = part;
         hit
+    }) || own_trash().iter().any(|folder| is_under(encoded, folder))
+}
+
+/// 이 컴퓨터의 홈 휴지통. `XDG_DATA_HOME`을 바꾸면 이름만으로는 알 수 없다.
+fn own_trash() -> &'static [String] {
+    static FOLDER: OnceLock<Vec<String>> = OnceLock::new();
+    FOLDER.get_or_init(|| match dirs::data_dir() {
+        Some(data) if cfg!(target_os = "linux") => spellings(&data.join("Trash")),
+        _ => vec![],
     })
 }
 
