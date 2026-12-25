@@ -359,6 +359,8 @@ pub struct Restored {
     pub files: u64,
     pub failed: u64,
     pub errors: Vec<String>,
+    /// 보내기가 중단되어 옮겨진 적이 없는 파일
+    pub untouched: u64,
     /// 파일은 되돌렸지만 기록이나 결과 파일에 적지 못한 이유
     pub unrecorded: Option<String>,
 }
@@ -384,6 +386,13 @@ pub fn restore(
         }
         let item = history.item(*id)?;
         if matches!(item.state, ItemState::Trashed | ItemState::Pending) {
+            if never_moved(&item) {
+                let state = ItemState::Failed;
+                let _ = history.finish_item(item.id, state, None, item.error.as_deref());
+                out.untouched += 1;
+                progress.done.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             match restore_one(history, trash, &item) {
                 Ok(()) => {
                     out.files += 1;
@@ -414,10 +423,17 @@ pub fn restore(
     Ok(out)
 }
 
+/// 보내다 중단됐는데 기록과 같은 파일이 원래 자리에 있으면 옮겨진 적이 없는 것이다.
+fn never_moved(item: &Item) -> bool {
+    let meta = paths::decode(&item.original).map(|p| p.symlink_metadata());
+    item.state == ItemState::Pending
+        && matches!(meta, Ok(Ok(m)) if m.len() == item.size && crate::db::mtime_ns(&m) == item.mtime)
+}
+
 fn restore_one(history: &History, trash: &dyn Trash, item: &Item) -> Result<()> {
     let original = paths::decode(&item.original)?;
     if item.state == ItemState::Pending && original.symlink_metadata().is_ok() {
-        bail!("보내기 전에 중단되어 원래 자리에 그대로 있음");
+        bail!("원래 자리에 다른 파일이 있음");
     }
     let place = match &item.trash_path {
         Some(path) => Some(paths::decode(path)?),

@@ -625,3 +625,30 @@ fn a_file_lost_from_view_can_still_be_restored() {
     assert_eq!((back.files, back.failed), (1, 0), "{:?}", back.errors);
     assert!(s.exists("b/3"));
 }
+
+/// 옮기기 전에 디스크가 빠진 휴지통
+struct PulledFirst;
+impl Trash for PulledFirst {
+    fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        let folder = path.parent().unwrap();
+        std::fs::rename(folder, folder.with_extension("빠짐"))?;
+        bail!("입출력 오류")
+    }
+}
+
+#[test]
+fn a_file_that_never_moved_is_settled_after_the_disk_returns() {
+    let s = setup(sample());
+    s.keep(3, &[0]);
+    s.plan(&open());
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &PulledFirst, &open(), &progress).unwrap();
+    let root = s.f.root();
+    std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
+    let items = s.history.item_ids(done.run.unwrap()).unwrap();
+    let back = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    assert_eq!((back.files, back.failed, back.untouched), (0, 0, 1));
+    assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Failed);
+    let again = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    assert_eq!((again.failed, again.untouched), (0, 0));
+}

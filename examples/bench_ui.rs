@@ -2,9 +2,11 @@
 //! 창 없이 앱을 그리며 프레임마다 걸린 CPU 시간을 잰다(GPU로 보내는 시간은 빠짐).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, Vec2};
+use falclone::trash::FolderTrash;
 use falclone::ui::App;
 
 struct Bench {
@@ -72,7 +74,11 @@ fn main() -> anyhow::Result<()> {
     let data = std::env::temp_dir().join(format!("falclone-bench-{}", std::process::id()));
     std::fs::create_dir_all(data.join("scans"))?;
     let ctx = egui::Context::default();
-    let app = App::new(&ctx, data.clone());
+    let app = App::new(
+        &ctx,
+        data.clone(),
+        Arc::new(FolderTrash(data.join("휴지통"))),
+    );
     let mut bench = Bench {
         ctx,
         app,

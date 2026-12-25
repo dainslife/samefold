@@ -11,6 +11,7 @@ pub trait Trash: Send + Sync {
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>>;
 
     /// 이 파일이 있는 디스크에서 휴지통을 쓸 수 있는지. 미리 보기에서 확인한다.
+    /// 빈 휴지통 폴더를 만들 수 있다. 만들어 봐야 내 것이 되는지 알 수 있는 디스크가 있다.
     fn ready(&self, path: &Path) -> Result<()> {
         let _ = path;
         Ok(())
@@ -262,7 +263,8 @@ mod freedesktop {
             access(dir, Access::WRITE_OK | Access::EXEC_OK)?;
         }
         // 한 디스크 안에서도 나뉘어 있으면(btrfs 하위 볼륨) 이름만 바꿔 옮길 수 없다.
-        if files.metadata()?.dev() != path.symlink_metadata()?.dev() {
+        // overlayfs는 파일과 폴더의 장치 번호가 다르므로 폴더끼리 비교한다.
+        if files.metadata()?.dev() != source.metadata()?.dev() {
             bail!("휴지통과 다른 디스크임");
         }
         Ok(())

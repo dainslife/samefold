@@ -31,7 +31,7 @@ use crate::safety::Protection;
 use crate::scan;
 use crate::settings::{self, Mode, Settings};
 use crate::similar;
-use crate::trash::{SystemTrash, Trash};
+use crate::trash::Trash;
 use crate::{format, paths};
 
 /// 화면이 요청하는 일
@@ -106,7 +106,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &Context, data_dir: PathBuf) -> Self {
+    pub fn new(ctx: &Context, data_dir: PathBuf, trash: Arc<dyn Trash>) -> Self {
         fonts::install(ctx);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -120,7 +120,7 @@ impl App {
             skip: Protection::new(&[]),
             previews: Previews::new(ctx),
             settings,
-            trash: Arc::new(SystemTrash),
+            trash,
             history: None,
             data_dir,
             session: None,
@@ -291,6 +291,10 @@ impl App {
                             " {}개는 되돌리지 못했습니다. {first}",
                             format::count(done.failed)
                         );
+                    }
+                    if done.untouched > 0 {
+                        let n = format::count(done.untouched);
+                        text += &format!(" {n}개는 옮겨진 적이 없어 원래 자리에 그대로 있습니다.");
                     }
                     if let Some(reason) = &done.unrecorded {
                         text += &format!(" 되돌린 것을 기록하지 못했습니다: {reason}");

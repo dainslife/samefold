@@ -389,13 +389,11 @@ fn run_name(run: &Run) -> String {
 }
 
 fn item_status(item: &Item) -> String {
+    let short = |error: &str| error.chars().take(24).collect::<String>();
     match (&item.error, item.state) {
-        (Some(error), ItemState::Trashed | ItemState::Pending) => {
-            format!(
-                "되돌리지 못함: {}",
-                error.chars().take(24).collect::<String>()
-            )
-        }
+        (Some(error), ItemState::Trashed) => format!("되돌리지 못함: {}", short(error)),
+        // 보내다 난 오류일 수도, 되돌리다 난 오류일 수도 있다.
+        (Some(error), ItemState::Pending) => format!("확인 필요: {}", short(error)),
         (_, ItemState::Pending) => "확인 필요".into(),
         (_, ItemState::Trashed) => "휴지통".into(),
         (_, ItemState::Failed) => "보내지 못함".into(),

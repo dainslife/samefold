@@ -12,6 +12,7 @@ use falclone::ui::App;
 /// 창 없이 앱을 돌린다.
 fn harness(f: &Fixture) -> Harness<'static, Option<App>> {
     let data = f.root().join("data");
+    let trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
     std::fs::create_dir_all(data.join("scans")).unwrap();
     Harness::builder()
         .with_size(Vec2::new(1200.0, 800.0))
@@ -19,7 +20,7 @@ fn harness(f: &Fixture) -> Harness<'static, Option<App>> {
             move |ui, app: &mut Option<App>| {
                 let ctx = ui.ctx().clone();
                 app.get_or_insert_with(|| {
-                    let mut app = App::new(&ctx, data.clone());
+                    let mut app = App::new(&ctx, data.clone(), trash.clone());
                     // macOS의 임시 폴더는 보호하는 시스템 폴더(/private) 안에 있다.
                     app.protection = Protection::only(&[]);
                     app
@@ -182,7 +183,6 @@ fn typing_in_search_does_not_trigger_shortcuts() {
 fn preview_trash_and_undo() {
     let f = sample();
     let mut h = open(&f);
-    app(&mut h).trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
     h.get_by_label("자동 고르기…").click();
     h.run_steps(3);
     h.get_by_label("지금 목록의 묶음 3개에 적용").click();
@@ -309,7 +309,6 @@ fn rules_wait_for_the_filtered_list() {
 fn clearing_after_a_run_does_not_break_the_count() {
     let f = sample();
     let mut h = open(&f);
-    app(&mut h).trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
     press(&mut h, Key::Num1);
     let session = app(&mut h).session.as_mut().unwrap();
     for file in &session.db.files(2).unwrap()[1..] {
@@ -365,7 +364,6 @@ fn similar_images_are_chosen_by_hand() {
     let app_ = app(&mut h);
     app_.settings.picture_min_size = "1KB".into();
     app_.skip = Protection::only(&[]);
-    app_.trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
     app_.add_root(folder.clone());
     app_.start_scan(&ctx).unwrap();
     settle(&mut h);

@@ -1,9 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui;
 use falclone::settings;
+use falclone::trash::SystemTrash;
 use falclone::ui::App;
 
 fn main() -> anyhow::Result<()> {
@@ -32,7 +34,7 @@ fn main() -> anyhow::Result<()> {
         "Falclone",
         options,
         Box::new(move |cc| {
-            let mut app = App::new(&cc.egui_ctx, data_dir);
+            let mut app = App::new(&cc.egui_ctx, data_dir, Arc::new(SystemTrash));
             if let Some(path) = open {
                 app.open_path(&cc.egui_ctx, &path);
             }
