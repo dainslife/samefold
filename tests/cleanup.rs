@@ -652,3 +652,30 @@ fn a_file_that_never_moved_is_settled_after_the_disk_returns() {
     let again = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
     assert_eq!((again.failed, again.untouched), (0, 0));
 }
+
+/// 하나뿐인 원본을 "다른 파일"이라고 하면 사용자가 지울 수 있다.
+#[test]
+fn an_edited_original_is_not_called_another_file() {
+    let s = setup(sample());
+    s.keep(3, &[0]);
+    s.plan(&open());
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &PulledFirst, &open(), &progress).unwrap();
+    let root = s.f.root();
+    std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
+    std::fs::write(root.join("b/3"), "고친 원본").unwrap();
+    let items = s.history.item_ids(done.run.unwrap()).unwrap();
+    let back = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    assert!(
+        back.errors[0].contains("지우지 마세요"),
+        "{:?}",
+        back.errors
+    );
+    assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Failed);
+    let again = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    assert_eq!(again.failed, 0);
+    assert_eq!(
+        std::fs::read_to_string(root.join("b/3")).unwrap(),
+        "고친 원본"
+    );
+}

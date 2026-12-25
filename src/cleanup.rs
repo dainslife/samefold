@@ -408,8 +408,12 @@ pub fn restore(
                     }
                 }
                 Err(error) => {
+                    let state = match error.is::<NotSent>() {
+                        true => ItemState::Failed,
+                        false => item.state,
+                    };
                     let error = format!("{error:#}");
-                    let _ = history.finish_item(item.id, item.state, None, Some(&error));
+                    let _ = history.finish_item(item.id, state, None, Some(&error));
                     out.failed += 1;
                     if out.errors.len() < MAX_ERRORS {
                         out.errors
@@ -423,6 +427,18 @@ pub fn restore(
     Ok(out)
 }
 
+/// 보내다 중단됐고, 휴지통에서는 찾지 못했는데 원래 자리에 기록과 다른 파일이 있음
+#[derive(Debug)]
+struct NotSent;
+
+impl std::fmt::Display for NotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("보내지 않은 원본으로 보임. 그 뒤에 고친 파일일 수 있으니 지우지 마세요")
+    }
+}
+
+impl std::error::Error for NotSent {}
+
 /// 보내다 중단됐는데 기록과 같은 파일이 원래 자리에 있으면 옮겨진 적이 없는 것이다.
 fn never_moved(item: &Item) -> bool {
     let meta = paths::decode(&item.original).map(|p| p.symlink_metadata());
@@ -432,9 +448,6 @@ fn never_moved(item: &Item) -> bool {
 
 fn restore_one(history: &History, trash: &dyn Trash, item: &Item) -> Result<()> {
     let original = paths::decode(&item.original)?;
-    if item.state == ItemState::Pending && original.symlink_metadata().is_ok() {
-        bail!("원래 자리에 다른 파일이 있음");
-    }
     let place = match &item.trash_path {
         Some(path) => Some(paths::decode(path)?),
         None => {
@@ -446,6 +459,9 @@ fn restore_one(history: &History, trash: &dyn Trash, item: &Item) -> Result<()> 
         }
     };
     let Some(place) = place else {
+        if item.state == ItemState::Pending && original.symlink_metadata().is_ok() {
+            return Err(NotSent.into());
+        }
         bail!("휴지통에서의 위치를 알 수 없음. 파일 관리자에서 되돌리세요.");
     };
     // 휴지통을 비운 뒤 같은 이름의 다른 파일이 들어왔을 수 있다.
