@@ -20,6 +20,22 @@ for name in 모름.bin 확장자없음 깨진.jpg 깨진.heic 깨진.mov 깨진.
   head -c 100 /dev/zero > "$WORK/p/$name"
 done
 $bin/bench_previews "$WORK/p"/*
+echo "== qlmanage가 실패할 때"
+for name in 영상.mp4 깨진.mov; do
+  qlmanage -t -s 512 -o "$WORK" "$WORK/p/$name" >"$WORK/out" 2>"$WORK/err" & ql=$!
+  for i in 1 2 3 4 5 6; do sleep 1; kill -0 $ql 2>/dev/null || { echo "$name: ${i}초 안에 끝남"; break; }; done
+  kill -9 $ql 2>/dev/null || true
+  echo "$name stdout:"; cat "$WORK/out"; echo "$name stderr:"; cat "$WORK/err"
+done
+echo "== 비슷한 이미지"
+mkdir "$WORK/s"
+for size in 1024 900 512; do
+  sips -Z $size assets/icon.png --out "$WORK/s/$size.png" >/dev/null
+  sips -s format heic -Z $size assets/icon.png --out "$WORK/s/$size.heic" >/dev/null
+  sips -s format jpeg -Z $size assets/icon.png --out "$WORK/s/$size.jpg" >/dev/null
+done
+sleep 3
+$bin/bench_similar "$WORK/s"
 
 echo "== 묶음 10만 개"
 $bin/fake_report "$WORK/fake" 100000

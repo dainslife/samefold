@@ -7,7 +7,7 @@ use eframe::egui::{
 
 use super::widgets::{badge_right, elided, keep_color};
 use super::{Action, Session};
-use crate::db::{Decision, Sort};
+use crate::db::{Decision, Kind, Sort};
 use crate::{format, paths};
 
 const ROW_HEIGHT: f32 = 54.0;
@@ -218,7 +218,11 @@ fn rows(ui: &mut Ui, session: &mut Session, actions: &mut Vec<Action>) {
             );
             ui.painter()
                 .galley(Pos2::new(left, area.top() + 7.0), galley, strong);
-            let detail = format!("{}개 · 하나에 {}", row.active, format::bytes(row.file_len));
+            let each = match session.db.kind() {
+                Kind::Same => "하나에",
+                Kind::Similar => "큰 것",
+            };
+            let detail = format!("{}개 · {each} {}", row.active, format::bytes(row.file_len));
             ui.painter().text(
                 Pos2::new(left, area.bottom() - 7.0),
                 Align2::LEFT_BOTTOM,

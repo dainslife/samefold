@@ -233,3 +233,56 @@ fn protected_files_cannot_be_chosen() {
     press(&mut h, Key::Num2);
     assert_eq!(keeps(&mut h), [false, true, false]);
 }
+
+#[test]
+fn similar_images_are_chosen_by_hand() {
+    let f = Fixture::new();
+    let folder = f.root().join("사진");
+    std::fs::create_dir(&folder).unwrap();
+    for (seed, name) in [(1, "가"), (2, "나")] {
+        let scene = common::scene(seed, 600, 400);
+        for (n, ext) in ["jpg", "png"].iter().enumerate() {
+            let path = folder.join(format!("{name}.{ext}"));
+            scene.save(&path).unwrap();
+            common::set_age(&path, 2 + n as u64);
+        }
+    }
+    let mut h = harness(&f);
+    h.step();
+    h.get_by_label("비슷한 이미지").click();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let app_ = app(&mut h);
+    app_.settings.picture_min_size = "1KB".into();
+    app_.skip = Protection::only(&[]);
+    app_.trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
+    app_.add_root(folder.clone());
+    app_.start_scan(&ctx).unwrap();
+    settle(&mut h);
+    assert_eq!(app(&mut h).session.as_ref().unwrap().ids.len(), 2);
+    assert!(h.query_by_label("자동 고르기…").is_none());
+
+    // 추천한 파일을 가리키기만 하고, 엔터로는 고르지 않는다.
+    let session = app(&mut h).session.as_ref().unwrap();
+    let detail = session.detail.as_ref().unwrap();
+    assert_eq!(Some(detail.cursor), detail.recommended);
+    assert!(detail.files[detail.cursor].path.ends_with(".png"));
+    press(&mut h, Key::Enter);
+    let session = app(&mut h).session.as_ref().unwrap();
+    assert_eq!(
+        (session.selected, session.totals.decided_groups),
+        (Some(1), 0)
+    );
+    press(&mut h, Key::Space);
+    assert_eq!(keeps(&mut h).iter().filter(|k| **k).count(), 1);
+
+    h.get_by_label("휴지통으로 보내기…").click();
+    h.step();
+    settle(&mut h);
+    h.get_by_label("1개 파일을 휴지통으로 보내기").click();
+    h.step();
+    settle(&mut h);
+    let left = |name: &str| folder.join(name).exists();
+    let gone = [left("가.jpg"), left("나.jpg")];
+    assert!(left("가.png") && left("나.png") && gone.contains(&true) && gone.contains(&false));
+}

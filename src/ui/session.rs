@@ -8,12 +8,17 @@ use anyhow::Result;
 use eframe::egui::Context;
 
 use super::widgets::ListState;
-use crate::db::{Db, FileRow, FileState, Filter, GroupRow, RowCache, Totals};
+use crate::db::{Db, FileRow, FileState, Filter, GroupRow, Kind, Photo, RowCache, Totals};
+use crate::photo;
 
 /// 지금 비교 중인 묶음
 pub struct Detail {
     pub group: GroupRow,
     pub files: Vec<FileRow>,
+    /// 비슷한 이미지일 때만. `files`와 같은 순서.
+    pub photos: Vec<Photo>,
+    /// 비슷한 이미지일 때 남기기를 추천하는 파일
+    pub recommended: Option<usize>,
     /// 키보드가 가리키는 파일
     pub cursor: usize,
 }
@@ -99,7 +104,7 @@ impl Session {
         self.selected = Some(n);
         self.list_state.reveal(n);
         self.detail_state.reset();
-        self.load_detail(id, 0)
+        self.load_detail(id, None)
     }
 
     pub fn move_selection(&mut self, delta: isize) -> Result<()> {
@@ -116,11 +121,18 @@ impl Session {
         self.select(n)
     }
 
-    fn load_detail(&mut self, id: i64, cursor: usize) -> Result<()> {
+    fn load_detail(&mut self, id: i64, cursor: Option<usize>) -> Result<()> {
         let files = self.db.files(id)?;
+        let photos = self.db.photos(id)?;
+        let recommended = photo::recommend(&files, &photos);
         self.detail = Some(Detail {
             group: self.db.group(id)?,
-            cursor: cursor.min(files.len().saturating_sub(1)),
+            photos,
+            recommended,
+            cursor: cursor
+                .or(recommended)
+                .unwrap_or(0)
+                .min(files.len().saturating_sub(1)),
             files,
         });
         Ok(())
@@ -160,8 +172,10 @@ impl Session {
     }
 
     /// 아직 고르지 않았으면 가리킨 파일을 남기고, 다음 묶음으로 간다.
+    /// 비슷한 이미지는 서로 다른 파일이므로 고르지 않고 넘어가기만 한다.
     pub fn accept_and_next(&mut self) -> Result<()> {
-        if let Some(detail) = &self.detail
+        if self.db.kind() == Kind::Same
+            && let Some(detail) = &self.detail
             && detail.group.keeps == 0
         {
             let Some(file) = detail.files.get(detail.cursor) else {
@@ -193,7 +207,7 @@ impl Session {
         if let Some(detail) = &self.detail {
             let (id, cursor) = (detail.group.id, detail.cursor);
             self.groups.remove(id);
-            self.load_detail(id, cursor)?;
+            self.load_detail(id, Some(cursor))?;
         }
         Ok(())
     }

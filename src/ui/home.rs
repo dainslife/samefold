@@ -6,7 +6,8 @@ use eframe::egui::{Button, RichText, ScrollArea, TextEdit, Ui, Vec2};
 
 use super::Action;
 use crate::format;
-use crate::settings::Settings;
+use crate::settings::{Mode, Settings};
+use crate::similar::Level;
 
 pub fn show(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -41,10 +42,23 @@ fn scan_section(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>)
         actions.push(Action::PickRoots);
     }
     ui.add_space(8.0);
-    let min_size = format::parse_bytes(&settings.min_size);
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut settings.mode, Mode::Same, "완전히 같은 파일");
+        ui.radio_value(&mut settings.mode, Mode::Similar, "비슷한 이미지");
+    });
+    if settings.mode == Mode::Similar {
+        ui.weak("크기·압축·형식만 다른 같은 사진을 찾습니다. 묶음마다 직접 보고 고릅니다.");
+        ui.horizontal(|ui| {
+            ui.label("비슷한 정도");
+            ui.radio_value(&mut settings.level, Level::Strict, "엄격하게");
+            ui.radio_value(&mut settings.level, Level::Normal, "조금 넓게")
+                .on_hover_text("조금 고치거나 잘라 낸 사진도 찾지만, 연속 촬영한 다른 사진이 섞일 수 있습니다.");
+        });
+    }
+    let min_size = format::parse_bytes(settings.min_size_text());
     ui.horizontal(|ui| {
         let label = ui.label("최소 크기");
-        ui.add(TextEdit::singleline(&mut settings.min_size).desired_width(90.0))
+        ui.add(TextEdit::singleline(settings.min_size_text()).desired_width(90.0))
             .labelled_by(label.id)
             .on_hover_text("예: 0, 500KB, 1MB, 2GB");
         if min_size.is_none() {

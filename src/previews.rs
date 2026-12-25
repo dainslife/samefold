@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,8 +28,11 @@ const MAX_QUEUE: usize = 16;
 const MAX_PIXELS: u64 = 64_000_000;
 /// 압축된 그림 파일의 최대 크기. 디코더가 파일 전체를 읽는 형식이 있다.
 const MAX_IMAGE_BYTES: u64 = 128 << 20;
-/// 이보다 크면 한 번에 하나씩만 푼다.
-const BIG_PIXELS: u64 = 16_000_000;
+/// 여러 스레드가 동시에 풀고 있는 그림의 화소 수를 더한 값의 상한
+const PIXELS_AT_ONCE: u64 = 64_000_000;
+
+/// 다른 프로그램을 기다리는 시간. 느린 CI 기기에서도 성공할 때는 0.7초 안에 끝났다.
+const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// 임시 폴더 이름에 쓰는 번호
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -205,42 +209,61 @@ pub fn load(path: &Path) -> Loaded {
     if !is_file {
         return Loaded::None;
     }
-    if let Some((image, original)) = decode(path) {
+    let raw = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(format::is_raw);
+    if !raw && let Some((image, original)) = decode(path) {
         return to_loaded(image, Some(original));
     }
     if let Some(text) = text_head(path) {
         return Loaded::Text(text);
     }
-    match external(path) {
-        Some(image) => to_loaded(image, None),
-        None => Loaded::None,
+    // RAW를 풀 수 없으면 안에 든 작은 미리보기라도 보여 준다. 원본 크기는 알 수 없다.
+    let image = external(path).or_else(|| Some(decode(path).filter(|_| raw)?.0));
+    image.map_or(Loaded::None, |image| to_loaded(image, None))
+}
+
+/// 비슷한 이미지를 찾을 때 쓰는 작은 그림과 원본 크기(알 수 있을 때)
+pub fn thumbnail(path: &Path) -> Option<(DynamicImage, Option<[u32; 2]>)> {
+    let raw = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(format::is_raw);
+    if !raw && let Some((image, original)) = decode(path) {
+        return Some((image, Some(original)));
     }
+    #[cfg(target_os = "macos")]
+    return in_temp_dir(|dir| macos::with_sips(path, dir)).map(|image| (image, None));
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// image 크레이트가 못 읽는 형식은 다른 프로그램으로 그림을 만든다.
 /// macOS 기능을 먼저 쓰고, 동영상은 ffmpeg가 설치되어 있을 때만 ffmpeg로도 해 본다.
 fn external(path: &Path) -> Option<DynamicImage> {
-    let video = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(format::is_video);
-    let ffmpeg = if video { find_ffmpeg() } else { None };
-    if cfg!(not(target_os = "macos")) && ffmpeg.is_none() {
-        return None;
+    let extension = path.extension().and_then(|e| e.to_str())?;
+    #[cfg(target_os = "macos")]
+    if let Some(tool) = format::mac_tool(extension)
+        && let Some(image) = in_temp_dir(|dir| macos::thumbnail(tool, path, dir))
+    {
+        return Some(image);
     }
+    let ffmpeg = find_ffmpeg().filter(|_| format::is_video(extension))?;
+    in_temp_dir(|dir| video_frame(ffmpeg, path, dir))
+}
+
+/// 새 임시 폴더를 만들어 쓰고 지운다.
+fn in_temp_dir<T>(work: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
     let dir = std::env::temp_dir().join(format!(
         "falclone-preview-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&dir).ok()?;
-    #[cfg(target_os = "macos")]
-    let image = macos::thumbnail(path, &dir, video);
-    #[cfg(not(target_os = "macos"))]
-    let image = None;
-    let image = image.or_else(|| video_frame(ffmpeg?, path, &dir));
+    let result = work(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    image
+    result
 }
 
 /// 설치된 ffmpeg. 앱에 넣어 배포하지 않는다.
@@ -286,9 +309,10 @@ fn video_frame(ffmpeg: &Path, path: &Path, dir: &Path) -> Option<DynamicImage> {
     })
 }
 
-/// 10초 안에 성공으로 끝나야 한다.
+/// 정해진 시간 안에 성공으로 끝나야 한다. 넘으면 그 프로그램이 띄운 것까지 끝낸다.
 fn run(command: &mut Command) -> Option<()> {
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -298,11 +322,14 @@ fn run(command: &mut Command) -> Option<()> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success().then_some(()),
-            Ok(None) if start.elapsed() < Duration::from_secs(10) => {
+            Ok(None) if start.elapsed() < TIME_LIMIT => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
-                let _ = child.kill();
+                if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                }
                 let _ = child.wait();
                 return None;
             }
@@ -319,8 +346,31 @@ fn to_loaded(image: DynamicImage, original: Option<[u32; 2]>) -> Loaded {
     }
 }
 
+/// 큰 그림을 동시에 여러 장 풀어 메모리를 다 쓰지 않게 한다.
+struct Budget(u64);
+
+static IN_USE: Mutex<u64> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+
+impl Budget {
+    fn take(pixels: u64) -> Self {
+        let mut used = IN_USE.lock().unwrap();
+        while *used + pixels > PIXELS_AT_ONCE {
+            used = FREED.wait(used).unwrap();
+        }
+        *used += pixels;
+        Self(pixels)
+    }
+}
+
+impl Drop for Budget {
+    fn drop(&mut self) {
+        *IN_USE.lock().unwrap() -= self.0;
+        FREED.notify_all();
+    }
+}
+
 fn decode(path: &Path) -> Option<(DynamicImage, [u32; 2])> {
-    static BIG: Mutex<()> = Mutex::new(());
     let file = File::open(path).ok()?;
     if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
         return None;
@@ -339,8 +389,7 @@ fn decode(path: &Path) -> Option<(DynamicImage, [u32; 2])> {
     if pixels > MAX_PIXELS || decoder.total_bytes() > MAX_PIXELS * 4 {
         return None;
     }
-    let _one_at_a_time =
-        (pixels > BIG_PIXELS).then(|| BIG.lock().unwrap_or_else(|e| e.into_inner()));
+    let _budget = Budget::take(pixels);
     let orientation = decoder.orientation().ok();
     let image = DynamicImage::from_decoder(decoder).ok()?;
     let mut small = if width.max(height) > SIDE {
@@ -387,13 +436,16 @@ fn text_head(path: &Path) -> Option<String> {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use crate::format::MacTool;
 
-    pub fn thumbnail(path: &Path, dir: &Path, video: bool) -> Option<DynamicImage> {
-        let still = if video { None } else { with_sips(path, dir) };
-        still.or_else(|| with_quick_look(path, dir))
+    pub fn thumbnail(tool: MacTool, path: &Path, dir: &Path) -> Option<DynamicImage> {
+        match tool {
+            MacTool::Sips => with_sips(path, dir),
+            MacTool::QuickLook => with_quick_look(path, dir),
+        }
     }
 
-    fn with_sips(path: &Path, dir: &Path) -> Option<DynamicImage> {
+    pub fn with_sips(path: &Path, dir: &Path) -> Option<DynamicImage> {
         let out = dir.join("sips.png");
         run(Command::new("/usr/bin/sips")
             .args(["-s", "format", "png", "-Z", &SIDE.to_string()])
@@ -440,11 +492,16 @@ mod tests {
         assert!(matches!(load(&text), Loaded::Text(t) if t.chars().count() == 682));
         let zeros = dir.path().join("a.bin");
         std::fs::write(&zeros, [0u8; 100]).unwrap();
-        assert!(matches!(load(&zeros), Loaded::None) || cfg!(target_os = "macos"));
+        let start = Instant::now();
+        assert!(matches!(load(&zeros), Loaded::None));
         // 확장자만 그림인 파일은 풀지 않는다.
         let fake = dir.path().join("a.jpg");
         std::fs::write(&fake, [0u8; 100]).unwrap();
-        assert!(decode(&fake).is_none());
+        assert!(matches!(load(&fake), Loaded::None));
+        assert!(
+            start.elapsed() < TIME_LIMIT,
+            "모르는 형식에서 기다리지 않는다"
+        );
         assert!(matches!(load(&dir.path().join("없음")), Loaded::None));
         assert!(matches!(load(dir.path()), Loaded::None));
     }
@@ -490,8 +547,26 @@ mod tests {
     #[test]
     fn macos_reads_video_without_ffmpeg() {
         let dir = tempfile::tempdir().unwrap();
-        let image = macos::thumbnail(&clip(), dir.path(), true).unwrap();
+        let image = macos::thumbnail(format::MacTool::QuickLook, &clip(), dir.path()).unwrap();
         assert!(image.width() > image.height() && image.width() <= SIDE);
+    }
+
+    #[test]
+    fn stops_programs_that_hang_and_their_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let script = "sleep 60 & echo $! > \"$0\"; wait";
+        let start = Instant::now();
+        assert!(run(Command::new("/bin/sh").args(["-c", script]).arg(&pid)).is_none());
+        assert!(start.elapsed() < TIME_LIMIT * 2);
+        let pid = std::fs::read_to_string(pid).unwrap();
+        // 끝난 프로세스를 운영체제가 거두는 데 잠깐 걸릴 수 있다.
+        std::thread::sleep(Duration::from_millis(300));
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output();
+        let state = String::from_utf8(state.unwrap().stdout).unwrap();
+        assert!(state.trim().is_empty() || state.starts_with('Z'), "{state}");
     }
 
     #[cfg(target_os = "macos")]

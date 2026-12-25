@@ -7,10 +7,10 @@ use eframe::egui::{
 
 use super::widgets::{badge, elided, keep_color, muted_color, trash_color};
 use super::{Action, Session};
-use crate::db::{FileRow, FileState};
+use crate::db::{FileRow, FileState, Kind, Photo};
 use crate::previews::{Preview, Previews};
 use crate::safety::Protection;
-use crate::{format, paths};
+use crate::{format, paths, photo};
 
 const CARD: Vec2 = Vec2::new(250.0, 390.0);
 const GAP: f32 = 10.0;
@@ -40,15 +40,18 @@ pub fn show(
         .min();
     let newest = detail.files.iter().filter_map(|f| f.mtime).max();
 
-    let preview = previews.get(detail.group.id, || {
-        let present = detail
-            .files
-            .iter()
-            .filter(|f| f.state == FileState::Present);
-        present
-            .take(3)
-            .filter_map(|f| paths::decode(&f.path).ok())
-            .collect()
+    let similar = session.db.kind() == Kind::Similar;
+    let common = (!similar).then(|| {
+        previews.get(detail.group.id, || {
+            let present = detail
+                .files
+                .iter()
+                .filter(|f| f.state == FileState::Present);
+            present
+                .take(3)
+                .filter_map(|f| paths::decode(&f.path).ok())
+                .collect()
+        })
     });
     let id = Id::unique(("cards", detail.group.id));
     session
@@ -59,6 +62,16 @@ pub fn show(
                 let Some(file) = detail.files.get(n) else {
                     break;
                 };
+                // 비슷한 이미지는 저마다 다르므로 보이는 파일마다 따로 만든다.
+                let own;
+                let preview = match &common {
+                    Some(preview) => preview.as_ref(),
+                    None => {
+                        own = previews
+                            .get(file.id, || paths::decode(&file.path).into_iter().collect());
+                        own.as_ref()
+                    }
+                };
                 let left = rect.left() + column as f32 * (CARD.x + GAP);
                 let card = Card {
                     rect: Rect::from_min_size(Pos2::new(left, rect.top()), CARD),
@@ -68,7 +81,9 @@ pub fn show(
                     decided: detail.group.keeps > 0,
                     protected: protection.covers_encoded(&file.path),
                     oldest: file.mtime.is_some() && file.mtime == oldest && oldest != newest,
-                    preview: preview.as_ref(),
+                    preview,
+                    photo: detail.photos.get(n),
+                    recommended: detail.recommended == Some(n),
                 };
                 card.show(ui, actions);
             }
@@ -79,20 +94,77 @@ pub fn show(
 fn header(ui: &mut Ui, detail: &super::Detail, actions: &mut Vec<Action>) {
     let group = &detail.group;
     ui.horizontal(|ui| {
-        ui.strong(format!("같은 파일 {}개", detail.files.len()));
-        ui.label(format!(
-            "하나에 {} · 되찾을 수 있는 용량 {}",
-            format::bytes(group.file_len),
-            format::bytes(group.waste)
-        ));
-        ui.weak(group.hash.get(..12).unwrap_or(&group.hash))
-            .on_hover_text(&group.hash);
+        if detail.photos.is_empty() {
+            ui.strong(format!("같은 파일 {}개", detail.files.len()));
+            ui.label(format!(
+                "하나에 {} · 되찾을 수 있는 용량 {}",
+                format::bytes(group.file_len),
+                format::bytes(group.waste)
+            ));
+            ui.weak(group.hash.get(..12).unwrap_or(&group.hash))
+                .on_hover_text(&group.hash);
+        } else {
+            ui.strong(format!("비슷한 이미지 {}개", detail.files.len()));
+            ui.label("내용이 서로 다른 파일입니다. 남길 것을 직접 고르세요.");
+        }
         if group.keeps > 0 && ui.button("선택 지우기").clicked() {
             actions.push(Action::ClearKeeps);
         }
     });
-    ui.weak("↑↓ 묶음 · ←→ 파일 · 스페이스 남기기 · 1–9 번호로 남기기 · 엔터 이 파일을 남기고 다음 · X 선택 지우기");
+    ui.weak(if detail.photos.is_empty() {
+        "↑↓ 묶음 · ←→ 파일 · 스페이스 남기기 · 1–9 번호로 남기기 · 엔터 이 파일을 남기고 다음 · X 선택 지우기"
+    } else {
+        "↑↓ 묶음 · ←→ 파일 · 스페이스 남기기 · 1–9 번호로 남기기 · 엔터 다음 묶음 · X 선택 지우기"
+    });
+    if let Some(text) = resolution_note(detail) {
+        ui.colored_label(ui.visuals().warn_fg_color, text);
+    }
     ui.add_space(4.0);
+}
+
+/// 비손실이라 추천했지만 해상도는 더 낮을 때. 작은 PNG가 큰 원본보다 나은 것은 아니다.
+fn resolution_note(detail: &super::Detail) -> Option<String> {
+    let best = detail.photos.get(detail.recommended?)?.pixels();
+    let present = |n: &usize| detail.files[*n].state == FileState::Present;
+    let (n, larger) = (0..detail.photos.len())
+        .filter(present)
+        .map(|n| (n, detail.photos[n].pixels()))
+        .max_by_key(|(n, pixels)| (*pixels, std::cmp::Reverse(*n)))?;
+    (best > 0 && larger > best).then(|| {
+        format!(
+            "추천한 파일은 비손실 형식이지만 해상도는 {}번이 더 높습니다.",
+            n + 1
+        )
+    })
+}
+
+/// "4,032 × 3,024 · 비손실 · 촬영 시각·위치"
+fn photo_line(photo: &Photo) -> String {
+    let mut parts = vec![];
+    if photo.pixels() > 0 {
+        parts.push(format!("{} × {}", photo.width, photo.height));
+    }
+    parts.push(
+        if photo.lossless {
+            "비손실"
+        } else {
+            "손실 압축"
+        }
+        .to_owned(),
+    );
+    let kept: Vec<_> = [
+        (photo::TIME, "시각"),
+        (photo::CAMERA, "카메라"),
+        (photo::PLACE, "위치"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| photo.details & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    if !kept.is_empty() {
+        parts.push(format!("촬영 {}", kept.join("·")));
+    }
+    parts.join(" · ")
 }
 
 struct Card<'a> {
@@ -104,6 +176,8 @@ struct Card<'a> {
     protected: bool,
     oldest: bool,
     preview: Option<&'a Preview>,
+    photo: Option<&'a Photo>,
+    recommended: bool,
 }
 
 impl Card<'_> {
@@ -154,6 +228,10 @@ impl Card<'_> {
             FileState::Present if going => Some(("휴지통으로", trash_color())),
             FileState::Present => None,
         };
+        if self.recommended {
+            let at = Pos2::new(frame.right() - 44.0, frame.top());
+            badge(ui, at, "추천", ui.visuals().selection.bg_fill);
+        }
         if let Some((text, color)) = status {
             badge(
                 ui,
@@ -186,6 +264,9 @@ impl Card<'_> {
             format::count(self.file.size)
         );
         lines.push((size, FontId::proportional(12.0), weak, 1));
+        if let Some(photo) = self.photo {
+            lines.push((photo_line(photo), FontId::proportional(12.0), text, 1));
+        }
         for (i, (line, font, color, rows)) in lines.into_iter().enumerate() {
             let galley = elided(ui, &line, font, color, inner.width(), rows);
             let rect = Rect::from_min_size(Pos2::new(inner.left(), y), galley.size());

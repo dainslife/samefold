@@ -17,13 +17,24 @@ use crate::report::{self, CountingReader, Event};
 
 pub const EXTENSION: &str = "falclone";
 const APPLICATION_ID: i64 = 0x464c_434e; // "FLCN"
-const SCHEMA_VERSION: i64 = 1;
+/// 완전히 같은 파일의 결과
+const SCHEMA_SAME: i64 = 1;
+/// 비슷한 이미지의 결과. `photo` 표가 더 있다.
+const SCHEMA_SIMILAR: i64 = 2;
 /// 이만큼 모일 때마다 파일 정보를 읽고 저장한다. 메모리 사용량의 상한이 된다.
 const BATCH_FILES: usize = 4096;
 /// 수정일을 1~2초 단위로만 적는 디스크(HFS+, exFAT)가 있어 이만큼 넉넉하게 본다.
-const COARSE_MTIME_NS: i64 = 2_000_000_000;
+pub(crate) const COARSE_MTIME_NS: i64 = 2_000_000_000;
 /// 이 앱이 직접 스캔해 내용이 같은 것을 확인했다는 표시
 const VERIFIED: &str = "verified";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// 묶음 안의 파일은 내용이 같다.
+    Same,
+    /// 비슷해 보이는 이미지. 내용은 서로 다르다.
+    Similar,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
@@ -75,6 +86,34 @@ pub struct FileRow {
     pub mtime: Option<i64>,
     pub state: FileState,
     pub keep: bool,
+}
+
+/// 비슷한 이미지에서 어느 쪽이 나은지 가리는 정보
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Photo {
+    /// 알 수 없으면 0
+    pub width: u32,
+    pub height: u32,
+    /// 비손실 형식(PNG, TIFF, RAW 등)
+    pub lossless: bool,
+    /// 촬영 시각·카메라·위치 가운데 남아 있는 것. [`crate::photo`]의 비트값
+    pub details: u8,
+    /// 묶음의 기준 사진과 다른 비트 수
+    pub distance: u32,
+}
+
+impl Photo {
+    pub fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+pub(crate) struct NewPhoto {
+    pub path: String,
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub state: FileState,
+    pub photo: Photo,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,18 +204,23 @@ pub fn mtime_ns(meta: &Metadata) -> i64 {
 pub struct Db {
     conn: Connection,
     path: PathBuf,
+    kind: Kind,
 }
 
 impl Db {
-    pub fn create(path: &Path) -> Result<Self> {
+    pub fn create(path: &Path, kind: Kind) -> Result<Self> {
         if path.exists() {
             bail!("이미 있는 파일: {}", path.display());
         }
         let conn = Connection::open(path)
             .with_context(|| format!("결과 파일을 만들 수 없음: {}", path.display()))?;
+        let version = match kind {
+            Kind::Same => SCHEMA_SAME,
+            Kind::Similar => SCHEMA_SIMILAR,
+        };
         conn.execute_batch(&format!(
             "PRAGMA application_id = {APPLICATION_ID};
-             PRAGMA user_version = {SCHEMA_VERSION};
+             PRAGMA user_version = {version};
              CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE grp(
                  id INTEGER PRIMARY KEY, file_len INTEGER NOT NULL, hash TEXT NOT NULL,
@@ -189,7 +233,15 @@ impl Db {
                  seq INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
                  reason INTEGER NOT NULL);"
         ))?;
-        Self::configure(conn, path)
+        if kind == Kind::Similar {
+            conn.execute_batch(
+                "CREATE TABLE photo(
+                     file_id INTEGER PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL,
+                     lossless INTEGER NOT NULL, details INTEGER NOT NULL,
+                     distance INTEGER NOT NULL);",
+            )?;
+        }
+        Self::configure(conn, path, kind)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -205,17 +257,19 @@ impl Db {
             bail!("Falclone 결과 파일이 아님: {}", path.display());
         }
         let version = pragma("user_version")?;
-        if version != SCHEMA_VERSION {
-            bail!("지원하지 않는 결과 파일 버전: {version}");
-        }
-        let db = Self::configure(conn, path)?;
+        let kind = match version {
+            SCHEMA_SAME => Kind::Same,
+            SCHEMA_SIMILAR => Kind::Similar,
+            _ => bail!("지원하지 않는 결과 파일 버전: {version}"),
+        };
+        let db = Self::configure(conn, path, kind)?;
         if db.meta("complete")?.is_none() {
             bail!("끝까지 만들어지지 않은 결과 파일: {}", path.display());
         }
         Ok(db)
     }
 
-    fn configure(conn: Connection, path: &Path) -> Result<Self> {
+    fn configure(conn: Connection, path: &Path, kind: Kind) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -224,7 +278,12 @@ impl Db {
         Ok(Self {
             conn,
             path: path.to_owned(),
+            kind,
         })
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     pub fn path(&self) -> &Path {
@@ -249,7 +308,7 @@ impl Db {
     /// 보내기 직전에 내용을 직접 비교해야 하는지. 다른 곳에서 만든 보고서는 `--transform`처럼
     /// 내용이 다른 파일을 묶는 옵션이나 약한 해시를 썼을 수 있다.
     pub fn needs_comparison(&self) -> Result<bool> {
-        Ok(self.meta(VERIFIED)?.is_none())
+        Ok(self.kind == Kind::Same && self.meta(VERIFIED)?.is_none())
     }
 
     /// 다른 파일로 저장한다. 먼저 옆에 임시 파일로 만든 뒤 바꿔 끼운다.
@@ -464,13 +523,91 @@ impl Db {
         Ok(found.is_some())
     }
 
+    // ---- 비슷한 이미지 ----
+
+    /// 비슷한 이미지 묶음 하나를 더한다. `(경로, 크기, 수정일, 상태, 사진 정보)`
+    pub(crate) fn add_similar(&self, group: i64, files: &[NewPhoto]) -> Result<()> {
+        let largest = files.iter().map(|f| f.size).max().unwrap_or(0);
+        self.conn
+            .prepare_cached(
+                "INSERT INTO grp(id, file_len, hash, waste, active, keeps)
+                 VALUES(?, ?, '', 0, 0, 0)",
+            )?
+            .execute(params![group, largest as i64])?;
+        for file in files {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO file(group_id, path, ext, size, mtime, state)
+                     VALUES(?, ?, ?, ?, ?, ?)",
+                )?
+                .execute(params![
+                    group,
+                    file.path,
+                    paths::extension(&file.path),
+                    file.size as i64,
+                    file.mtime,
+                    file.state as i64
+                ])?;
+            let id = self.conn.last_insert_rowid();
+            let p = &file.photo;
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO photo(file_id, width, height, lossless, details, distance)
+                     VALUES(?, ?, ?, ?, ?, ?)",
+                )?
+                .execute(params![
+                    id, p.width, p.height, p.lossless, p.details, p.distance
+                ])?;
+        }
+        self.refresh_group(group)
+    }
+
+    /// 묶음의 사진 정보. [`Db::files`]와 같은 순서다. 비슷한 이미지 결과가 아니면 비어 있다.
+    pub fn photos(&self, group_id: i64) -> Result<Vec<Photo>> {
+        if self.kind == Kind::Same {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT width, height, lossless, details, distance
+             FROM file JOIN photo ON photo.file_id = file.id WHERE group_id = ? ORDER BY file.id",
+        )?;
+        let rows = stmt.query_map([group_id], |r| {
+            Ok(Photo {
+                width: r.get(0)?,
+                height: r.get(1)?,
+                lossless: r.get(2)?,
+                details: r.get(3)?,
+                distance: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 다 채운 결과에 색인을 만들고 완성 표시를 한다.
+    pub(crate) fn complete(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE INDEX file_group ON file(group_id);
+             CREATE INDEX file_ext ON file(ext);
+             CREATE INDEX file_path ON file(path);
+             CREATE INDEX grp_waste ON grp(waste DESC, id);",
+        )?;
+        self.set_meta("complete", "1")
+    }
+
+    pub(crate) fn optimize(&self) -> Result<()> {
+        self.conn
+            .execute_batch("ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     /// 묶음의 집계값을 파일 표에서 다시 계산한다.
     fn refresh_group(&self, group_id: i64) -> Result<()> {
         self.conn
             .prepare_cached(
-                "UPDATE grp SET active = s.active, keeps = s.keeps,
-                     waste = file_len * max(s.active - 1, 0)
-                 FROM (SELECT total(state = 0) AS active, total(state = 0 AND keep = 1) AS keeps
+                "UPDATE grp SET active = s.active, keeps = s.keeps, waste = s.size - s.largest
+                 FROM (SELECT total(state = 0) AS active, total(state = 0 AND keep = 1) AS keeps,
+                           coalesce(sum(iif(state = 0, size, 0)), 0) AS size,
+                           coalesce(max(iif(state = 0, size, 0)), 0) AS largest
                        FROM file WHERE group_id = ?1) AS s
                  WHERE id = ?1",
             )?
@@ -569,17 +706,23 @@ struct Pending {
     first: usize,
 }
 
-struct Stat {
-    size: u64,
-    mtime: Option<i64>,
-    state: FileState,
+pub(crate) struct Stat {
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub state: FileState,
 }
 
 /// 보고서를 읽어 새 결과 파일을 만든다. 실패하거나 취소하면 만들던 파일을 지운다.
 pub fn import(report: &Path, target: &Path, baseline: Baseline, progress: &Progress) -> Result<Db> {
-    let db = Db::create(target)?;
-    let result = import_into(&db, report, baseline, progress);
-    match result {
+    build(target, Kind::Same, |db| {
+        import_into(db, report, baseline, progress)
+    })
+}
+
+/// 새 결과 파일을 만들어 채운다. 실패하면 만들던 파일을 지운다.
+pub(crate) fn build(target: &Path, kind: Kind, fill: impl FnOnce(&Db) -> Result<()>) -> Result<Db> {
+    let db = Db::create(target, kind)?;
+    match fill(&db) {
         Ok(()) => Ok(db),
         Err(error) => {
             drop(db);
@@ -649,17 +792,9 @@ fn import_into(db: &Db, report: &Path, baseline: Baseline, progress: &Progress) 
     })?;
     importer.flush(cutoff)?;
     progress.check()?;
-    db.conn.execute_batch(
-        "CREATE INDEX file_group ON file(group_id);
-         CREATE INDEX file_ext ON file(ext);
-         CREATE INDEX file_path ON file(path);
-         CREATE INDEX grp_waste ON grp(waste DESC, id);",
-    )?;
-    db.set_meta("complete", "1")?;
+    db.complete()?;
     tx.commit()?;
-    db.conn
-        .execute_batch("ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);")?;
-    Ok(())
+    db.optimize()
 }
 
 struct Importer<'a> {
@@ -758,7 +893,7 @@ fn stat_all(files: &[String], threads: usize) -> Vec<Stat> {
     })
 }
 
-fn stat_one(path: &str) -> Stat {
+pub(crate) fn stat_one(path: &str) -> Stat {
     match paths::decode(path).map(std::fs::symlink_metadata) {
         Ok(Ok(meta)) if meta.is_file() => Stat {
             size: meta.len(),

@@ -5,7 +5,19 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::similar::Level;
+
 const MAX_RECENT: usize = 10;
+
+/// 무엇을 찾을지
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    /// 내용이 완전히 같은 파일
+    #[default]
+    Same,
+    /// 크기나 형식이 다른 같은 이미지
+    Similar,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +27,10 @@ pub struct Settings {
     /// 최소 파일 크기. 사용자가 적은 그대로 ("1MB")
     pub min_size: String,
     pub hidden: bool,
+    pub mode: Mode,
+    /// 비슷한 이미지를 찾을 때의 최소 크기. 줄인 사본은 작으므로 따로 둔다.
+    pub picture_min_size: String,
+    pub level: Level,
     /// 휴지통으로 보내지 않을 폴더
     pub protected: Vec<PathBuf>,
     /// 자동 고르기에서 우선할 폴더. 앞에 있을수록 먼저.
@@ -28,6 +44,9 @@ impl Default for Settings {
             roots: vec![],
             min_size: "1MB".into(),
             hidden: false,
+            mode: Mode::Same,
+            picture_min_size: "20KB".into(),
+            level: Level::Strict,
             protected: vec![],
             preferred: vec![],
             recent: vec![],
@@ -36,6 +55,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 지금 고른 모드의 최소 크기 칸
+    pub fn min_size_text(&mut self) -> &mut String {
+        match self.mode {
+            Mode::Same => &mut self.min_size,
+            Mode::Similar => &mut self.picture_min_size,
+        }
+    }
+
     /// 읽을 수 없으면 기본값으로 시작하되, 망가진 파일은 `.bad`로 남겨 둔다.
     /// 보호 폴더도 사라지므로 두 번째 값으로 알린다.
     pub fn load(data_dir: &Path) -> (Self, Option<String>) {

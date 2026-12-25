@@ -7,6 +7,52 @@ pub const VIDEO: &[&str] = &[
     "mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mts", "m2ts", "mpg", "mpeg", "3gp", "flv",
 ];
 
+/// 카메라 원본(RAW). image 크레이트는 이 안의 작은 미리보기만 읽는다.
+pub const RAW: &[&str] = &[
+    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
+
+/// 비슷한 이미지를 찾을 때 보는 확장자(RAW 말고)
+pub const PICTURE: &[&str] = &[
+    "jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tif", "tiff", "bmp",
+];
+
+/// macOS의 `sips`에 맡기는 그 밖의 그림
+const OTHER_PICTURE: &[&str] = &["avif", "jp2", "psd", "icns", "tga", "exr", "jxl"];
+
+/// 훑어보기로 첫 쪽을 볼 수 있는 문서
+const DOCUMENT: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "rtfd",
+    "ai", "eps", "ps", "svg", "ttf", "otf", "ttc", "usdz", "stl", "epub", "mp3", "m4a",
+];
+
+/// 미리보기를 만드는 데 쓸 macOS 기능
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacTool {
+    Sips,
+    QuickLook,
+}
+
+/// 만들 수 있는 형식에만 부른다. `qlmanage`는 만들 수 없는 파일에서 끝나지 않고 멈춘다.
+pub fn mac_tool(extension: &str) -> Option<MacTool> {
+    let one_of = |list: &[&str]| list.iter().any(|v| v.eq_ignore_ascii_case(extension));
+    if is_picture(extension) || one_of(OTHER_PICTURE) {
+        Some(MacTool::Sips)
+    } else if is_video(extension) || one_of(DOCUMENT) {
+        Some(MacTool::QuickLook)
+    } else {
+        None
+    }
+}
+
+pub fn is_raw(extension: &str) -> bool {
+    RAW.iter().any(|v| v.eq_ignore_ascii_case(extension))
+}
+
+pub fn is_picture(extension: &str) -> bool {
+    is_raw(extension) || PICTURE.iter().any(|v| v.eq_ignore_ascii_case(extension))
+}
+
 pub fn is_video(extension: &str) -> bool {
     VIDEO.iter().any(|v| v.eq_ignore_ascii_case(extension))
 }

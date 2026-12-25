@@ -21,14 +21,15 @@ pub use session::{Detail, Session};
 use widgets::ListState;
 
 use crate::cleanup::{self, Executed, Plan, Restored};
-use crate::db::{self, Baseline, Cancelled, EXTENSION};
+use crate::db::{self, Baseline, Cancelled, EXTENSION, Kind};
 use crate::history::History;
 use crate::jobs::{Job, JobState, Unit};
 use crate::previews::Previews;
 use crate::rules::{Applied, Rule};
 use crate::safety::Protection;
 use crate::scan;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Mode, Settings};
+use crate::similar;
 use crate::trash::{SystemTrash, Trash};
 use crate::{format, paths};
 
@@ -92,6 +93,8 @@ pub struct App {
     pub session: Option<Session>,
     previews: Previews,
     pub protection: Protection,
+    /// 비슷한 이미지를 찾을 때 들어가지 않을 곳
+    pub skip: Protection,
     pub trash: Arc<dyn Trash>,
     history: Option<History>,
     job: Option<Job<Outcome>>,
@@ -110,6 +113,7 @@ impl App {
         let (settings, problem) = Settings::load(&data_dir);
         Self {
             protection: Protection::new(&settings.protected),
+            skip: Protection::new(&[]),
             previews: Previews::new(ctx),
             settings,
             trash: Arc::new(SystemTrash),
@@ -166,13 +170,29 @@ impl App {
 
     pub fn start_scan(&mut self, ctx: &Context) -> Result<()> {
         self.settings.save(&self.data_dir)?;
+        let target = settings::new_scan_path(&self.data_dir);
+        if self.settings.mode == Mode::Similar {
+            let options = similar::Options {
+                roots: self.settings.roots.clone(),
+                min_size: format::parse_bytes(&self.settings.picture_min_size)
+                    .context("최소 크기를 읽을 수 없음")?,
+                hidden: self.settings.hidden,
+                level: self.settings.level,
+                skip: self.skip.clone(),
+            };
+            let cache = self.data_dir.join("similar.sqlite");
+            self.start(ctx, "비슷한 이미지 찾는 중", move |state| {
+                let warnings = similar::run(&options, &cache, &target, state)?;
+                Ok(Outcome::Scanned(target, warnings))
+            });
+            return Ok(());
+        }
         let options = scan::Options {
             roots: self.settings.roots.clone(),
             min_size: format::parse_bytes(&self.settings.min_size)
                 .context("최소 크기를 읽을 수 없음")?,
             hidden: self.settings.hidden,
         };
-        let target = settings::new_scan_path(&self.data_dir);
         self.start(ctx, "스캔 중", move |state| {
             let fclones = scan::find_fclones()?;
             let warnings = scan::run(&fclones, &options, &target, state)?;
@@ -743,6 +763,7 @@ impl App {
 
 fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
     let totals = session.totals;
+    let similar = session.db.kind() == Kind::Similar;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         for (label, action) in [
@@ -752,6 +773,10 @@ fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
             ("보호 폴더…", Action::ShowProtected),
             ("자동 고르기…", Action::ShowRules),
         ] {
+            // 비슷한 이미지는 묶음마다 직접 고른다.
+            if similar && matches!(action, Action::ShowRules) {
+                continue;
+            }
             if ui.button(label).clicked() {
                 actions.push(action);
             }
@@ -767,7 +792,12 @@ fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
     });
     ui.horizontal(|ui| {
         ui.label(format!(
-            "중복 묶음 {}개 · 파일 {}개 · 되찾을 수 있는 용량",
+            "{} 묶음 {}개 · 파일 {}개 · 되찾을 수 있는 용량",
+            if similar {
+                "비슷한 이미지"
+            } else {
+                "중복"
+            },
             format::count(totals.groups),
             format::count(totals.files),
         ));

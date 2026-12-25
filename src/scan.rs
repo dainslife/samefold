@@ -14,7 +14,7 @@ use crate::db::{self, Baseline, Cancelled};
 use crate::jobs::{JobState, Unit};
 
 pub const FCLONES_VERSION: &str = "0.35.0";
-const MAX_WARNINGS: usize = 1000;
+pub(crate) const MAX_WARNINGS: usize = 1000;
 
 /// 스캔에서 빼는 곳. 휴지통 안의 사본이 "남길 파일"이 되면 안 된다.
 const EXCLUDE: &[&str] = &[

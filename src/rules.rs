@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
-use crate::db::{Db, FileRow, FileState, Progress};
+use crate::db::{Db, FileRow, FileState, Kind, Progress};
 use crate::paths;
 
 const GROUPS_PER_TRANSACTION: usize = 2000;
@@ -66,6 +66,9 @@ impl Rule {
 
     /// 묶음마다 하나씩 고른다. 취소하면 이미 고른 묶음은 그대로 남는다.
     pub fn apply(&self, db: &Db, groups: &[i64], progress: &Progress) -> Result<Applied> {
+        if db.kind() == Kind::Similar {
+            bail!("비슷한 이미지는 자동으로 고르지 않습니다. 묶음마다 직접 확인하세요.");
+        }
         let preferred: Vec<String> = self.preferred.iter().map(|p| paths::encode(p)).collect();
         progress.total.store(groups.len() as u64, Ordering::Relaxed);
         let mut applied = Applied::default();

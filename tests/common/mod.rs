@@ -79,3 +79,23 @@ pub fn set_age(path: &Path, days: u64) {
         .set_modified(time)
         .unwrap();
 }
+
+/// 사진처럼 큰 덩어리와 작은 무늬가 섞인 그림. `seed`가 다르면 전혀 다른 그림이다.
+pub fn scene(seed: u32, width: u32, height: u32) -> image::DynamicImage {
+    let s = seed as f32;
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let (x, y) = (x as f32 / 600.0, y as f32 / 600.0);
+        let mut light = 90.0 + 50.0 * (x * (2.0 + s) + s).sin() * (y * 3.0 + s * 2.0).cos();
+        for n in 0..12 {
+            let n = n as f32;
+            let at = |k: f32| ((n * k + s * 7.3).sin() * 43_758.547).fract().abs();
+            let far = (x - at(1.7) * 2.0).hypot(y - at(2.9));
+            if far < 0.05 + at(4.1) * 0.15 {
+                light += 90.0 * (at(5.3) - 0.4);
+            }
+        }
+        let shade = |k: f32| (light + 25.0 * (x * k + y * 2.0 + s).sin()).clamp(0.0, 255.0) as u8;
+        image::Rgb([shade(2.0), shade(3.0), shade(5.0)])
+    });
+    picture.into()
+}
