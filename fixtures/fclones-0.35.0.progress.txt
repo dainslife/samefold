@@ -1,0 +1,18 @@
+[2026-12-25 12:03:38.056] fclones:  info: Started grouping
+1/6: Scanning files             [<===>                                             ]             1
+[2026-12-25 12:03:38.058] fclones:  info: Scanned 13 file entries
+1/6: Scanning files             [<===>                                             ]            13
+[2026-12-25 12:03:38.058] fclones:  info: Found 9 (180.0 KB) files matching selection criteria
+1/6: Scanning files             [<===>                                             ]            13
+[2026-12-25 12:03:38.058] fclones:  info: Found 7 (125.0 KB) candidates after grouping by size
+2/6: Grouping by size           [=================================================>]             9 / 9
+[2026-12-25 12:03:38.058] fclones:  info: Found 7 (125.0 KB) candidates after grouping by paths
+Fetching extents                [================================>                 ]             6 / 9
+4/6: Grouping by prefix         [                                                  ]             0 / 9
+[2026-12-25 12:03:38.065] fclones:  info: Found 7 (125.0 KB) candidates after grouping by prefix
+4/6: Grouping by prefix         [=================================================>]             9 / 9
+[2026-12-25 12:03:38.065] fclones:  info: Found 7 (125.0 KB) candidates after grouping by suffix
+5/6: Grouping by suffix         [                                                  ]             0 / 0
+6/6: Grouping by contents       [                                                  ]           0 B / 150.0 KB
+[2026-12-25 12:03:38.073] fclones:  info: Found 7 (125.0 KB) redundant files
+6/6: Grouping by contents       [=================================================>]      150.0 KB / 150.0 KB

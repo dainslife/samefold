@@ -1,0 +1,2 @@
+[2026-12-25 12:03:38.090] fclones: error: Can't access /data/nonexist: No such file or directory (os error 2)
+[2026-12-25 12:03:38.090] fclones: error: Some input paths could not be accessed.

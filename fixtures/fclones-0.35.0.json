@@ -1,0 +1,52 @@
+{
+  "header": {
+    "version": "0.35.0",
+    "timestamp": "2026-12-25T12:03:38.073163267Z",
+    "command": [
+      "fclones",
+      "--progress=true",
+      "group",
+      "--hidden",
+      "-A",
+      "-f",
+      "json",
+      "-o",
+      "demo.json",
+      "--",
+      "demo"
+    ],
+    "base_dir": "/data",
+    "stats": {
+      "group_count": 2,
+      "total_file_count": 9,
+      "total_file_size": 180000,
+      "redundant_file_count": 7,
+      "redundant_file_size": 125000,
+      "missing_file_count": 0,
+      "missing_file_size": 0
+    }
+  },
+  "groups": [
+    {
+      "file_len": 50000,
+      "file_hash": "63db5b9f48197ea260f5f6661e8aeeba",
+      "files": [
+        "/data/demo/.hidden.jpg",
+        "/data/demo/백업/바다 사본.jpg",
+        "/data/demo/사진/2023/바다.jpg"
+      ]
+    },
+    {
+      "file_len": 5000,
+      "file_hash": "16dcb317aeb4e9bc1322c8c82ad10759",
+      "files": [
+        "/data/demo/quote\"q.txt",
+        "/data/demo/한.txt",
+        "/data/demo/😀.txt",
+        "/data/demo/\\xFF\\xFE.txt",
+        "/data/demo/백업/back\\\\slash.txt",
+        "/data/demo/사진/line\\nbreak.txt"
+      ]
+    }
+  ]
+}

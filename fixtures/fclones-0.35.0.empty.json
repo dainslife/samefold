@@ -1,0 +1,25 @@
+{
+  "header": {
+    "version": "0.35.0",
+    "timestamp": "2026-12-25T12:04:19.586674113Z",
+    "command": [
+      "fclones",
+      "group",
+      "-f",
+      "json",
+      "--",
+      "empty"
+    ],
+    "base_dir": "/data",
+    "stats": {
+      "group_count": 0,
+      "total_file_count": 0,
+      "total_file_size": 0,
+      "redundant_file_count": 0,
+      "redundant_file_size": 0,
+      "missing_file_count": 0,
+      "missing_file_size": 0
+    }
+  },
+  "groups": []
+}
