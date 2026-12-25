@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Samefold</string>
+  <key>CFBundleDisplayName</key><string>Samefold</string>
+  <key>CFBundleIdentifier</key><string>io.github.dainslife.samefold</string>
+  <key>CFBundleExecutable</key><string>samefold</string>
+  <key>CFBundleIconFile</key><string>Samefold</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleDevelopmentRegion</key><string>ko</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>MIT License. fclones © 2020 Piotr Kołaczkowski (MIT).</string>
+  <key>NSDesktopFolderUsageDescription</key><string>중복 파일을 찾으려면 데스크탑 폴더를 읽어야 합니다.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>중복 파일을 찾으려면 문서 폴더를 읽어야 합니다.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>중복 파일을 찾으려면 다운로드 폴더를 읽어야 합니다.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>중복 파일을 찾으려면 외장 디스크를 읽어야 합니다.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>중복 파일을 찾으려면 네트워크 볼륨을 읽어야 합니다.</string>
+</dict>
+</plist>

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  FCLONES_VERSION: 0.35.0
+  SAMEFOLD_REQUIRE_FCLONES: 1
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal -c clippy,rustfmt && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/fclones
+            target
+          key: test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-${{ matrix.os }}-
+      - name: fclones 설치
+        run: '[ -x ~/.cargo/bin/fclones ] || cargo install fclones --version "$FCLONES_VERSION" --locked'
+      - name: 한글 글꼴 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: 진짜 휴지통으로 보내고 되돌리기 (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --locked --test system_trash -- --ignored
+
+  bundle:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: bundle-${{ hashFiles('Cargo.lock') }}
+          restore-keys: bundle-
+      - run: scripts/bundle_macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Samefold-macos-universal
+          path: dist/Samefold-macos-universal.zip
+          if-no-files-found: error
+      - name: 앱을 실제로 열어 화면 찍기
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo/가" "$RUNNER_TEMP/demo/나" "$RUNNER_TEMP/data"
+          cp assets/icon.png "$RUNNER_TEMP/demo/가/아이콘.png"
+          cp assets/icon.png "$RUNNER_TEMP/demo/나/아이콘 사본.png"
+          sleep 2
+          dist/Samefold.app/Contents/MacOS/fclones group --format json \
+            --output "$RUNNER_TEMP/report.json" -- "$RUNNER_TEMP/demo"
+          SAMEFOLD_DATA_DIR="$RUNNER_TEMP/data" \
+            dist/Samefold.app/Contents/MacOS/samefold "$RUNNER_TEMP/report.json" & app=$!
+          sleep 12
+          kill -0 $app
+          screencapture -x "$RUNNER_TEMP/screen.png" || true
+          ls "$RUNNER_TEMP/data/scans"/*.samefold
+          kill $app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-screenshot
+          path: ${{ runner.temp }}/screen.png
+          if-no-files-found: warn

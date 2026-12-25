@@ -145,15 +145,26 @@ pub fn elide_start(text: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
-/// 색 배경의 작은 표시. 그린 영역을 돌려준다.
+/// 색 배경의 작은 표시. `pos`는 왼쪽 위. 그린 영역을 돌려준다.
 pub fn badge(ui: &Ui, pos: Pos2, text: &str, color: Color32) -> Rect {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE);
-    let rect = Rect::from_min_size(pos, galley.size() + Vec2::new(12.0, 4.0));
+    draw_badge(ui, pos, 0.0, text, color)
+}
+
+/// `pos`가 오른쪽 위인 [`badge`]
+pub fn badge_right(ui: &Ui, pos: Pos2, text: &str, color: Color32) -> Rect {
+    draw_badge(ui, pos, 1.0, text, color)
+}
+
+fn draw_badge(ui: &Ui, pos: Pos2, align: f32, text: &str, color: Color32) -> Rect {
+    let font = FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let size = galley.size() + Vec2::new(12.0, 4.0);
+    let rect = Rect::from_min_size(pos - Vec2::new(size.x * align, 0.0), size);
     ui.painter().rect_filled(rect, CornerRadius::same(4), color);
     ui.painter()
-        .galley(pos + Vec2::new(6.0, 2.0), galley, Color32::WHITE);
+        .galley(rect.min + Vec2::new(6.0, 2.0), galley, Color32::WHITE);
     rect
 }
 

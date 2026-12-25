@@ -5,7 +5,7 @@ use eframe::egui::{
     TextEdit, Ui, Vec2, WidgetInfo,
 };
 
-use super::widgets::{badge, elided, keep_color};
+use super::widgets::{badge_right, elided, keep_color};
 use super::{Action, Session};
 use crate::db::{Decision, Sort};
 use crate::{format, paths};
@@ -233,9 +233,9 @@ fn rows(ui: &mut Ui, session: &mut Session, actions: &mut Vec<Action>) {
             );
             if row.keeps > 0 {
                 let text = format!("남길 것 {}", row.keeps);
-                badge(
+                badge_right(
                     ui,
-                    Pos2::new(area.right() - 72.0, area.bottom() - 25.0),
+                    Pos2::new(area.right() - 8.0, area.bottom() - 25.0),
                     &text,
                     keep_color(),
                 );
