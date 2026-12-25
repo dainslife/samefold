@@ -1,0 +1,113 @@
+//! 사용자 설정과 앱 데이터 폴더
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+const MAX_RECENT: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 스캔할 폴더
+    pub roots: Vec<PathBuf>,
+    /// 최소 파일 크기. 사용자가 적은 그대로 ("1MB")
+    pub min_size: String,
+    pub hidden: bool,
+    /// 휴지통으로 보내지 않을 폴더
+    pub protected: Vec<PathBuf>,
+    /// 자동 고르기에서 우선할 폴더. 앞에 있을수록 먼저.
+    pub preferred: Vec<PathBuf>,
+    pub recent: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            roots: vec![],
+            min_size: "1MB".into(),
+            hidden: false,
+            protected: vec![],
+            preferred: vec![],
+            recent: vec![],
+        }
+    }
+}
+
+impl Settings {
+    /// 읽을 수 없으면 기본값으로 시작하되, 망가진 파일은 `.bad`로 남겨 둔다.
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join("settings.json");
+        let Ok(text) = std::fs::read(&path) else {
+            return Self::default();
+        };
+        serde_json::from_slice(&text).unwrap_or_else(|_| {
+            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+            Self::default()
+        })
+    }
+
+    pub fn save(&self, data_dir: &Path) -> Result<()> {
+        let path = data_dir.join("settings.json");
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .context("설정을 저장할 수 없음")
+    }
+
+    pub fn add_recent(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(MAX_RECENT);
+    }
+}
+
+/// `SAMEFOLD_DATA_DIR`로 바꿀 수 있다.
+pub fn data_dir() -> Result<PathBuf> {
+    let dir = match std::env::var_os("SAMEFOLD_DATA_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::data_local_dir()
+            .context("앱 데이터 폴더를 찾을 수 없음")?
+            .join("Samefold"),
+    };
+    std::fs::create_dir_all(dir.join("scans"))
+        .with_context(|| format!("앱 데이터 폴더를 만들 수 없음: {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// 겹치지 않는 새 결과 파일 경로
+pub fn new_scan_path(data_dir: &Path) -> PathBuf {
+    let name = chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string();
+    (0..)
+        .map(|n| match n {
+            0 => format!("{name}.{}", crate::db::EXTENSION),
+            n => format!("{name} ({n}).{}", crate::db::EXTENSION),
+        })
+        .map(|name| data_dir.join("scans").join(name))
+        .find(|p| !p.exists())
+        .expect("빈 이름은 언젠가 나온다")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_loads_and_survives_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            hidden: true,
+            ..Default::default()
+        };
+        settings.add_recent(Path::new("/a"));
+        settings.add_recent(Path::new("/b"));
+        settings.add_recent(Path::new("/a"));
+        assert_eq!(settings.recent, [Path::new("/a"), Path::new("/b")]);
+        settings.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()), settings);
+        std::fs::write(dir.path().join("settings.json"), "{").unwrap();
+        assert_eq!(Settings::load(dir.path()), Settings::default());
+        assert!(dir.path().join("settings.json.bad").exists());
+    }
+}

@@ -41,6 +41,8 @@ tempfile = "3"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.release]
+# 배포용. 평소 release 빌드는 빠르게 두고 여기서만 LTO를 켠다.
+[profile.dist]
+inherits = "release"
 lto = "thin"
 strip = "symbols"
