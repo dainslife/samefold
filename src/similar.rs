@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
@@ -22,7 +22,7 @@ use crate::scan::{MAX_WARNINGS, Warnings};
 use crate::{format, paths, photo, previews};
 
 /// 계산 방법을 바꾸면 올린다. 저장된 지문을 모두 버린다.
-const ALGORITHM: i64 = 1;
+const ALGORITHM: i64 = 2;
 /// 한 번에 메모리에 올리는 파일 수
 const BATCH: usize = 256;
 
@@ -255,6 +255,12 @@ impl Store {
                 .with_context(|| format!("폴더를 읽을 수 없음: {}", root.display()))?;
             std::fs::read_dir(&real)
                 .with_context(|| format!("폴더를 읽을 수 없음: {}", root.display()))?;
+            if options.skip.covers(&real.join("x")) || paths::in_trash(&paths::encode(&real)) {
+                bail!(
+                    "보호되는 위치라 비슷한 이미지를 찾지 않습니다: {}",
+                    root.display()
+                );
+            }
             folders.push(real);
         }
         while let Some(folder) = folders.pop() {
@@ -478,7 +484,7 @@ impl Store {
                 found.push(files);
             }
             let ready = parallel(&found, threads.clamp(2, 8), progress, |files| {
-                let photos = describe(files, cutoff);
+                let photos = describe(files, cutoff, &progress.cancel);
                 progress.done.fetch_add(1, Ordering::Relaxed);
                 photos
             });
@@ -513,10 +519,24 @@ struct Read {
     size: Option<[u32; 2]>,
 }
 
+/// 망가진 파일 하나 때문에 디코더가 중단되어도 스캔은 계속한다.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
 fn read_image(todo: &Todo) -> std::result::Result<Read, &'static str> {
+    read_with(todo, |path| {
+        previews::thumbnail(path).map(|(image, size)| (fingerprint(&image), size))
+    })
+}
+
+fn read_with(
+    todo: &Todo,
+    read: impl FnOnce(&Path) -> Option<(Option<Fingerprint>, Option<[u32; 2]>)>,
+) -> std::result::Result<Read, &'static str> {
     let path = paths::decode(&todo.path).map_err(|_| "경로를 읽을 수 없음")?;
-    let (image, size) = previews::thumbnail(&path).ok_or("이미지를 읽을 수 없음")?;
-    let print = fingerprint(&image);
+    let found = guarded(|| read(&path)).ok_or("이미지가 망가져 읽을 수 없음")?;
+    let (print, size) = found.ok_or("이미지를 읽을 수 없음")?;
     // 읽는 사이에 바뀌었으면 지문을 믿을 수 없다.
     let now = db::stat_one(&todo.path);
     if now.size != todo.size || now.mtime != Some(todo.mtime) {
@@ -526,8 +546,12 @@ fn read_image(todo: &Todo) -> std::result::Result<Read, &'static str> {
 }
 
 /// 묶음의 파일을 다시 확인하고 사진 정보를 읽는다. 보여 줄 필요가 없는 묶음이면 `None`.
-fn describe(files: &[((Todo, [u32; 2]), u32)], cutoff: i64) -> Option<Vec<NewPhoto>> {
-    if all_identical(files) {
+fn describe(
+    files: &[((Todo, [u32; 2]), u32)],
+    cutoff: i64,
+    cancel: &AtomicBool,
+) -> Option<Vec<NewPhoto>> {
+    if all_identical(files, cancel) {
         return None;
     }
     let photos = files.iter().map(|((todo, size), bits)| {
@@ -544,7 +568,8 @@ fn describe(files: &[((Todo, [u32; 2]), u32)], cutoff: i64) -> Option<Vec<NewPho
         };
         let known = (*size != [0, 0]).then_some(*size);
         let mut photo = paths::decode(&todo.path)
-            .map(|path| photo::inspect(&path, known))
+            .ok()
+            .and_then(|path| guarded(|| photo::inspect(&path, known)))
             .unwrap_or_default();
         photo.distance = *bits;
         NewPhoto {
@@ -559,14 +584,14 @@ fn describe(files: &[((Todo, [u32; 2]), u32)], cutoff: i64) -> Option<Vec<NewPho
 }
 
 /// 완전히 같은 파일뿐인 묶음은 "같은 파일" 스캔이 다룬다.
-fn all_identical(files: &[((Todo, [u32; 2]), u32)]) -> bool {
+fn all_identical(files: &[((Todo, [u32; 2]), u32)], cancel: &AtomicBool) -> bool {
     let Some(((first, _), _)) = files.first() else {
         return true;
     };
     let same = |other: &Todo| {
         other.size == first.size
             && match (paths::decode(&first.path), paths::decode(&other.path)) {
-                (Ok(a), Ok(b)) => safety::same_content(&a, &b).unwrap_or(false),
+                (Ok(a), Ok(b)) => safety::same_content(&a, &b, cancel).unwrap_or(false),
                 _ => false,
             }
     };
@@ -730,6 +755,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_decoder_that_panics_only_loses_that_file() {
+        let todo = Todo {
+            id: 1,
+            path: "/없음.tiff".into(),
+            size: 1,
+            mtime: 0,
+        };
+        assert!(read_with(&todo, |_| panic!("디코더 오류")).is_err());
+        assert_eq!(guarded(|| -> u8 { panic!("EXIF 오류") }), None);
     }
 
     #[test]

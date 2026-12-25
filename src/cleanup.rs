@@ -82,6 +82,8 @@ pub struct Executed {
     /// 처음 몇 개의 실패 이유
     pub errors: Vec<String>,
     pub cancelled: bool,
+    /// 기록이나 결과 파일을 쓸 수 없어 도중에 멈춘 이유
+    pub stopped: Option<String>,
 }
 
 /// 계획에 있는 파일만, 하나씩 다시 확인하고, 기록한 다음 휴지통으로 보낸다.
@@ -122,11 +124,16 @@ pub fn execute(
             let checked = safety::check(&file, &group.1, protection).and_then(|c| {
                 // 내용 비교는 오래 걸리므로, 비교하는 사이에 바뀌지 않았는지 다시 본다.
                 match compare {
-                    true if !c.same_content() => Err(Skip::Different),
+                    true if !c.same_content(&progress.cancel) => Err(Skip::Different),
                     true => safety::check(&file, &group.1, protection),
                     false => Ok(c),
                 }
             });
+            // 확인하는 데 오래 걸렸을 수 있다. 그사이 취소했으면 옮기지 않는다.
+            if progress.cancel.load(Ordering::Relaxed) {
+                out.cancelled = true;
+                break;
+            }
             let checked = match checked {
                 Ok(checked) => checked,
                 Err(skip) => {
@@ -197,7 +204,13 @@ pub fn execute(
 
     // 도중에 오류가 나도 이미 옮긴 파일의 휴지통 위치는 찾아 적는다.
     let located = record_locations(history, trash, &unknown, started.timestamp());
-    result.and(located)?;
+    if let Err(error) = result.and(located) {
+        // 이미 옮긴 파일이 있을 수 있으므로 무엇을 했는지도 함께 알린다.
+        if out.run.is_none() {
+            return Err(error);
+        }
+        out.stopped = Some(format!("{error:#}"));
+    }
     Ok(out)
 }
 

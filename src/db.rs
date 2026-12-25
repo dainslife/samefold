@@ -317,6 +317,14 @@ impl Db {
         if same {
             return Ok(());
         }
+        // 제대로 닫히지 않은 결과에는 기록 파일이 남는다. 새 파일에 그 기록이 섞이면 망가진다.
+        for suffix in ["-wal", "-journal"] {
+            let mut log = target.as_os_str().to_owned();
+            log.push(suffix);
+            if Path::new(&log).exists() {
+                bail!("열려 있거나 제대로 닫히지 않은 결과 파일입니다. 다른 이름으로 저장하세요.");
+            }
+        }
         let dir = target.parent().filter(|p| !p.as_os_str().is_empty());
         let name = target.file_name().context("파일 이름이 없음")?;
         let mut temp_name = std::ffi::OsString::from(".");
@@ -360,9 +368,16 @@ impl Db {
         let folder = filter.folder.trim_end_matches('/');
         if !folder.is_empty() {
             // '/' 다음 글자가 '0'이므로 [folder/, folder0) 구간이 폴더 안 전체다.
-            file += " AND f.path >= ? AND f.path < ?";
-            args.push(format!("{folder}/").into());
-            args.push(format!("{folder}0").into());
+            let forms = match paths::decode(folder) {
+                Ok(path) => paths::spellings(&path),
+                Err(_) => vec![folder.to_owned()],
+            };
+            let ranges = vec!["(f.path >= ? AND f.path < ?)"; forms.len()].join(" OR ");
+            file += &format!(" AND ({ranges})");
+            for form in forms {
+                args.push(format!("{form}/").into());
+                args.push(format!("{form}0").into());
+            }
         }
         let text = filter.text.trim();
         if !text.is_empty() {

@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -31,36 +32,55 @@ const SYSTEM: &[&str] = &[
     "/snap", "/sys", "/usr", "/var",
 ];
 
+/// 시스템 폴더 안에 있지만 사용자의 파일이 있는 곳: 외장 디스크와, 홈이 `/var/home`인 배포판
+#[cfg(not(target_os = "macos"))]
+const PERSONAL: &[&str] = &["/run/media", "/var/home", "/var/mnt"];
+#[cfg(target_os = "macos")]
+const PERSONAL: &[&str] = &[];
+
 /// 겉으로는 파일 하나처럼 보이는 폴더. 안에서 하나만 빼면 전체가 망가진다.
 const PACKAGES: &[&str] = &[
     ".app",
     ".aplibrary",
     ".band",
     ".bundle",
+    ".cocatalog",
+    ".component",
+    ".cosessiondb",
     ".docset",
+    ".dsym",
+    ".dtbase2",
     ".dvdmedia",
     ".fcpbundle",
     ".framework",
     ".imovielibrary",
     ".key",
+    ".graffle",
     ".kext",
     ".logicx",
+    ".lrcat-data",
     ".lrdata",
     ".lrlibrary",
+    ".migratedphotolibrary",
     ".musiclibrary",
     ".numbers",
     ".pages",
+    ".pkg",
     ".photolibrary",
     ".photoslibrary",
     ".plugin",
     ".pvm",
     ".rtfd",
+    ".scriv",
     ".sparsebundle",
+    ".textbundle",
     ".theater",
     ".tvlibrary",
     ".utm",
+    ".vst3",
     ".vmwarevm",
     ".xcodeproj",
+    ".xcworkspace",
     // 버전 관리 저장소
     ".git",
     ".hg",
@@ -71,6 +91,8 @@ const PACKAGES: &[&str] = &[
 pub struct Protection {
     given: Vec<PathBuf>,
     folders: Vec<String>,
+    /// 자기보다 위에 있는 보호 폴더에서 빼 주는 곳
+    personal: Vec<String>,
 }
 
 impl Protection {
@@ -81,7 +103,13 @@ impl Protection {
             folders.push(home.join("Library"));
         }
         folders.extend(user.iter().cloned());
-        Self::only(&folders)
+        let mut all = Self::only(&folders);
+        // 사용자가 직접 보호한 폴더에서는 아무것도 빼지 않는다.
+        let user = Self::only(user);
+        all.personal = PERSONAL.iter().map(|p| (*p).to_owned()).collect();
+        all.personal
+            .retain(|p| !user.folders.iter().any(|u| paths::is_under(p, u)));
+        all
     }
 
     /// 이 폴더만 (테스트용으로도 쓴다)
@@ -99,17 +127,29 @@ impl Protection {
         Self {
             given: folders.to_vec(),
             folders: all,
+            personal: vec![],
         }
     }
 
     /// 심볼릭 링크를 다시 푼다. 앱을 켠 뒤에 연결된 디스크를 가리킬 수 있다.
     pub fn refreshed(&self) -> Self {
-        Self::only(&self.given)
+        Self {
+            personal: self.personal.clone(),
+            ..Self::only(&self.given)
+        }
     }
 
     pub fn covers(&self, path: &Path) -> bool {
         let path = key(path);
-        self.folders.iter().any(|f| paths::is_under(&path, f)) || in_package(&path)
+        let personal = |folder: &str| {
+            self.personal
+                .iter()
+                .any(|p| p != folder && paths::is_under(p, folder) && paths::is_under(&path, p))
+        };
+        self.folders
+            .iter()
+            .any(|f| paths::is_under(&path, f) && !personal(f))
+            || in_package(&path)
     }
 
     pub fn covers_encoded(&self, encoded: &str) -> bool {
@@ -130,6 +170,35 @@ fn in_package(key: &str) -> bool {
     folder
         .split('/')
         .any(|part| PACKAGES.iter().any(|ext| part.ends_with(ext)))
+}
+
+/// 목록에 없는 패키지도 있으므로 휴지통으로 보내기 전에는 운영체제에도 묻는다.
+fn in_system_package(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .filter(|folder| folder.extension().is_some())
+        .any(is_system_package)
+}
+
+#[cfg(target_os = "macos")]
+fn is_system_package(folder: &Path) -> bool {
+    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLIsPackageKey};
+    let Some(folder) = folder.to_str() else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(folder));
+        let mut value = None;
+        // SAFETY: 운영체제가 정한 상수 키이고, 값은 NSNumber인지 확인한 뒤에 쓴다.
+        let found = unsafe { url.getResourceValue_forKey_error(&mut value, NSURLIsPackageKey) };
+        found.is_ok()
+            && value.is_some_and(|v| v.downcast::<NSNumber>().is_ok_and(|n| n.boolValue()))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_system_package(_: &Path) -> bool {
+    false
 }
 
 /// 보내지 않는 이유. 값은 결과 파일에 저장된다.
@@ -222,8 +291,8 @@ impl Checked {
     }
 
     /// 남길 파일과 내용이 완전히 같은지 끝까지 읽어 본다. 읽을 수 없으면 다른 것으로 본다.
-    pub fn same_content(&self) -> bool {
-        same_content(&self.path, &self.keeper_path).unwrap_or(false)
+    pub fn same_content(&self, cancel: &AtomicBool) -> bool {
+        same_content(&self.path, &self.keeper_path, cancel).unwrap_or(false)
     }
 }
 
@@ -233,7 +302,7 @@ pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Resu
         return Err(Skip::Protected);
     }
     let target = verify(file)?;
-    if protection.covers(&target.path) {
+    if protection.covers(&target.path) || in_system_package(&target.path) {
         return Err(Skip::Protected);
     }
     // 남길 파일 가운데 실제로 다른 파일이 하나라도 있어야 한다.
@@ -254,14 +323,17 @@ pub fn check(file: &FileRow, group: &[FileRow], protection: &Protection) -> Resu
     Err(skip)
 }
 
-/// 두 파일을 끝까지 비교한다.
-pub fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+/// 두 파일을 끝까지 비교한다. 취소하면 바로 오류로 끝난다.
+pub fn same_content(a: &Path, b: &Path, cancel: &AtomicBool) -> std::io::Result<bool> {
     let (mut a, mut b) = (File::open(a)?, File::open(b)?);
     if a.metadata()?.len() != b.metadata()?.len() {
         return Ok(false);
     }
     let (mut left, mut right) = (vec![0; 1 << 18], vec![0; 1 << 18]);
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("취소됨"));
+        }
         let n = a.read(&mut left)?;
         if n == 0 {
             return Ok(b.read(&mut right)? == 0);
@@ -288,11 +360,42 @@ mod tests {
         assert!(!p.covers(Path::new("/자료/원본2/a.jpg")));
         assert!(p.covers(Path::new("/사진/보관함.photoslibrary/originals/1.heic")));
         assert!(p.covers(Path::new("/code/.git/objects/ab")));
+        assert!(p.covers(Path::new("/글/소설.scriv/Files/1.rtf")));
         assert!(!p.covers(Path::new("/사진/보관함.app")));
         // 풀린 한글로 저장된 경로도 막는다.
         let nfd: String = "/자료/원본/a.jpg".nfd().collect();
         assert!(p.covers(Path::new(&nfd)));
         assert!(p.covers_encoded("/bad\\xZZ"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn external_disks_and_moved_homes_are_not_system_folders() {
+        let p = Protection::new(&["/run/media/me/USB/원본".into()]);
+        for p in [&p, &p.refreshed()] {
+            assert!(!p.covers(Path::new("/run/media/me/USB/a.jpg")));
+            assert!(!p.covers(Path::new("/var/home/me/a.jpg")));
+            assert!(p.covers(Path::new("/run/media/me/USB/원본/a.jpg")));
+            assert!(p.covers(Path::new("/run/user/a")));
+            assert!(p.covers(Path::new("/var/lib/a")));
+        }
+        for user in ["/run/media", "/run"] {
+            let p = Protection::new(&[user.into()]);
+            assert!(p.covers(Path::new("/run/media/me/USB/a.jpg")));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn asks_the_system_about_other_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder.join("a")
+        };
+        assert!(in_system_package(&folder("도구.workflow")));
+        assert!(!in_system_package(&folder("2024.12 여행")));
     }
 
     #[test]

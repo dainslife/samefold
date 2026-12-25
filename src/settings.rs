@@ -23,6 +23,7 @@ pub enum Mode {
 #[serde(default)]
 pub struct Settings {
     /// 스캔할 폴더
+    #[serde(with = "escaped")]
     pub roots: Vec<PathBuf>,
     /// 최소 파일 크기. 사용자가 적은 그대로 ("1MB")
     pub min_size: String,
@@ -32,10 +33,33 @@ pub struct Settings {
     pub picture_min_size: String,
     pub level: Level,
     /// 휴지통으로 보내지 않을 폴더
+    #[serde(with = "escaped")]
     pub protected: Vec<PathBuf>,
     /// 자동 고르기에서 우선할 폴더. 앞에 있을수록 먼저.
+    #[serde(with = "escaped")]
     pub preferred: Vec<PathBuf>,
+    #[serde(with = "escaped")]
     pub recent: Vec<PathBuf>,
+}
+
+/// UTF-8이 아닌 폴더 이름도 저장할 수 있게, 결과 파일과 같은 방식으로 이스케이프한다.
+mod escaped {
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::paths;
+
+    pub fn serialize<S: Serializer>(list: &[PathBuf], out: S) -> Result<S::Ok, S::Error> {
+        out.collect_seq(list.iter().map(|p| paths::encode(p)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<PathBuf>, D::Error> {
+        let list = Vec::<String>::deserialize(from)?;
+        list.iter()
+            .map(|p| paths::decode(p).map_err(serde::de::Error::custom))
+            .collect()
+    }
 }
 
 impl Default for Settings {
@@ -139,6 +163,10 @@ mod tests {
         settings.add_recent(Path::new("/a"));
         settings.add_recent(Path::new("/b"));
         settings.add_recent(Path::new("/a"));
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"/\xbb\xe7\xc1\xf8\\");
+        settings.roots.push(name.into());
+        settings.protected.push(name.into());
         assert_eq!(settings.recent, [Path::new("/a"), Path::new("/b")]);
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), (settings, None));

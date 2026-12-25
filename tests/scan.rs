@@ -164,3 +164,43 @@ fn reports_failures_and_warnings() {
     .unwrap_err();
     assert!(error.to_string().contains("폴더를 읽을 수 없음"));
 }
+
+#[test]
+fn a_hidden_root_is_an_error_not_an_empty_result() {
+    let mut f = Fixture::new();
+    f.group("숨은 것", &[(".사진/a", 1), (".사진/b", 2)]);
+    std::os::unix::fs::symlink(f.root().join(".사진"), f.root().join("링크")).unwrap();
+    for root in [".사진", "링크"] {
+        let o = options(&f, &[root]);
+        let target = f.root().join("s.falclone");
+        let error = wait(&job("/bin/false".into(), o, target)).unwrap_err();
+        assert!(error.to_string().contains("숨김"), "{error}");
+    }
+    let Some(program) = fclones() else { return };
+    let mut o = options(&f, &[".사진"]);
+    o.hidden = true;
+    let target = f.root().join("s.falclone");
+    wait(&job(program, o, target.clone())).unwrap();
+    let db = Db::open(&target).unwrap();
+    assert_eq!(db.list(&Filter::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn recycle_bins_of_other_systems_are_left_out() {
+    let mut f = Fixture::new();
+    let bins = ["$RECYCLE.BIN/S-1-5-21", "#recycle", "@Recycle", "RECYCLER"];
+    let paths: Vec<_> = bins
+        .iter()
+        .map(|b| format!("디스크/{b}/사진.jpg"))
+        .collect();
+    let mut files: Vec<_> = paths.iter().map(|p| (p.as_str(), 9)).collect();
+    files.push(("디스크/진짜.jpg", 1));
+    f.group("사진", &files);
+    // 가져온 보고서에서도, 직접 스캔해도 진짜 파일의 짝으로 나오지 않는다.
+    assert!(f.import().list(&Filter::default()).unwrap().is_empty());
+    let Some(program) = fclones() else { return };
+    let target = f.root().join("s.falclone");
+    wait(&job(program, options(&f, &["디스크"]), target.clone())).unwrap();
+    let db = Db::open(&target).unwrap();
+    assert!(db.list(&Filter::default()).unwrap().is_empty());
+}

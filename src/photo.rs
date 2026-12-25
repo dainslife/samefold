@@ -98,7 +98,7 @@ fn is_lossless(path: &Path) -> bool {
 
 /// image 크레이트가 못 읽는 형식(HEIC, RAW)의 해상도
 #[cfg(target_os = "macos")]
-fn system_size(path: &Path) -> Option<[u32; 2]> {
+pub fn system_size(path: &Path) -> Option<[u32; 2]> {
     let output = std::process::Command::new("/usr/bin/sips")
         .args(["-g", "pixelWidth", "-g", "pixelHeight"])
         .arg(path)
@@ -118,7 +118,7 @@ fn system_size(path: &Path) -> Option<[u32; 2]> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn system_size(_: &Path) -> Option<[u32; 2]> {
+pub fn system_size(_: &Path) -> Option<[u32; 2]> {
     None
 }
 

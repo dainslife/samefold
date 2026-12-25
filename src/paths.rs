@@ -47,11 +47,21 @@ pub fn extension(encoded: &str) -> String {
     }
 }
 
+/// Windows와 NAS의 휴지통. 앞에 점이 없어서 숨김 파일로 걸러지지 않는다.
+const OTHER_TRASH: &[&str] = &[
+    "$recycle.bin",
+    "recycler",
+    "recycled",
+    "#recycle",
+    "@recycle",
+];
+
 /// 휴지통 안의 파일인지. 이런 파일은 비교 대상에서 뺀다.
 pub fn in_trash(encoded: &str) -> bool {
     let mut previous = "";
     encoded.split('/').any(|part| {
-        let hit = part == ".Trash"
+        let hit = OTHER_TRASH.iter().any(|t| t.eq_ignore_ascii_case(part))
+            || part == ".Trash"
             || part == ".Trashes"
             || part.starts_with(".Trash-")
             || (previous == "share" && part == "Trash");
@@ -65,6 +75,24 @@ pub fn is_under(path: &str, folder: &str) -> bool {
     let folder = folder.trim_end_matches('/');
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// 사용자가 고른 폴더가 결과 파일에 적힐 수 있는 모든 형태. 스캔 결과에는 심볼릭 링크를 푼
+/// 경로가 들어 있고, 한글은 합쳐져(NFC) 있을 수도 풀려(NFD) 있을 수도 있다.
+pub fn spellings(folder: &Path) -> Vec<String> {
+    let mut all = vec![];
+    for folder in [Some(folder.to_owned()), folder.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+    {
+        let encoded = encode(&folder);
+        for form in [encoded.nfc().collect(), encoded.nfd().collect(), encoded] {
+            if !all.contains(&form) {
+                all.push(form);
+            }
+        }
+    }
+    all
 }
 
 pub fn from_os(s: &OsStr) -> String {
@@ -111,5 +139,8 @@ mod tests {
         assert!(in_trash("/Users/x/.Trash/a.jpg"));
         assert!(in_trash("/home/x/.local/share/Trash/files/a"));
         assert!(!in_trash("/home/x/Trash/a"));
+        assert!(in_trash("/Volumes/USB/$RECYCLE.BIN/S-1/$RAB12.jpg"));
+        assert!(in_trash("/volume1/사진/#recycle/a.jpg"));
+        assert!(!in_trash("/home/x/recycled paper/a.jpg"));
     }
 }

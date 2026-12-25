@@ -22,6 +22,9 @@ const EXCLUDE: &[&str] = &[
     "**/.Trashes/**",
     "**/.Trash-*/**",
     "**/.local/share/Trash/**",
+    "**/$RECYCLE.BIN/**",
+    "**/#recycle/**",
+    "**/@Recycle/**",
 ];
 
 #[derive(Clone, Debug)]
@@ -124,6 +127,15 @@ pub fn run(fclones: &Path, options: &Options, target: &Path, state: &JobState) -
     for root in &options.roots {
         std::fs::read_dir(root)
             .with_context(|| format!("폴더를 읽을 수 없음: {}", root.display()))?;
+        // fclones는 직접 고른 폴더라도 이름이 점으로 시작하면 말없이 건너뛴다.
+        let real = root.canonicalize()?;
+        let name = real.file_name().unwrap_or_default();
+        if !options.hidden && name.as_encoded_bytes().starts_with(b".") {
+            bail!(
+                "숨김 폴더입니다. '숨김 파일 포함'을 켜고 다시 스캔하세요: {}",
+                root.display()
+            );
+        }
     }
     let report = TempReport(target.with_extension("json.tmp"));
     let started = chrono::Utc::now()

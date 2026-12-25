@@ -259,3 +259,12 @@ fn reads_heic_on_macos() {
     assert_eq!((photos[n].width, photos[n].height), (800, 600));
     assert!(!photos[n].lossless);
 }
+
+#[test]
+fn a_protected_root_is_an_error_not_an_empty_result() {
+    let f = sample();
+    let mut o = options(&f);
+    o.skip = Protection::only(&[folder(&f)]);
+    let error = wait(&start(&f, o, &f.root().join("s.falclone"))).unwrap_err();
+    assert!(error.to_string().contains("보호"), "{error}");
+}

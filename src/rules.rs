@@ -36,8 +36,12 @@ pub struct Applied {
 }
 
 impl Rule {
-    /// 남길 파일. 비교할 파일이 둘 미만이거나 규칙에 맞는 것이 없으면 `None`.
-    pub fn choose<'a>(&self, files: &'a [FileRow], preferred: &[String]) -> Option<&'a FileRow> {
+    /// 남길 파일. `preferred`는 우선 폴더마다 [`paths::spellings`]. 비교할 파일이 둘 미만이거나 규칙에 맞는 것이 없으면 `None`.
+    pub fn choose<'a>(
+        &self,
+        files: &'a [FileRow],
+        preferred: &[Vec<String>],
+    ) -> Option<&'a FileRow> {
         let present = || files.iter().filter(|f| f.state == FileState::Present);
         if present().count() < 2 {
             return None;
@@ -45,7 +49,7 @@ impl Rule {
         let rank = |f: &FileRow| {
             preferred
                 .iter()
-                .position(|p| paths::is_under(&f.path, p))
+                .position(|folder| folder.iter().any(|p| paths::is_under(&f.path, p)))
                 .unwrap_or(preferred.len())
         };
         let best = present().min_by(|a, b| {
@@ -69,7 +73,7 @@ impl Rule {
         if db.kind() == Kind::Similar {
             bail!("비슷한 이미지는 자동으로 고르지 않습니다. 묶음마다 직접 확인하세요.");
         }
-        let preferred: Vec<String> = self.preferred.iter().map(|p| paths::encode(p)).collect();
+        let preferred: Vec<_> = self.preferred.iter().map(|p| paths::spellings(p)).collect();
         progress.total.store(groups.len() as u64, Ordering::Relaxed);
         let mut applied = Applied::default();
         for chunk in groups.chunks(GROUPS_PER_TRANSACTION) {

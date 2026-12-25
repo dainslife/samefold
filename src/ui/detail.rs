@@ -286,7 +286,7 @@ impl Card<'_> {
         let (keep, reveal) = buttons.split_left_right_at_fraction(0.55);
         let keep = keep.with_max_x(keep.right() - 3.0);
         let reveal = reveal.with_min_x(reveal.left() + 3.0);
-        ui.add_enabled_ui(present && !self.protected, |ui| {
+        ui.add_enabled_ui(present, |ui| {
             let label = if self.file.keep {
                 "남김"
             } else {

@@ -234,7 +234,14 @@ pub fn thumbnail(path: &Path) -> Option<(DynamicImage, Option<[u32; 2]>)> {
         return Some((image, Some(original)));
     }
     #[cfg(target_os = "macos")]
-    return in_temp_dir(|dir| macos::with_sips(path, dir)).map(|image| (image, None));
+    return in_temp_dir(|dir| macos::with_sips(path, dir)).map(|image| {
+        // 묶을 때 해상도가 높은 것을 기준으로 삼으므로 여기서 알아 둔다.
+        let size = crate::photo::system_size(path).map(|[w, h]| {
+            let turned = (w > h) != (image.width() > image.height()) && w != h;
+            if turned { [h, w] } else { [w, h] }
+        });
+        (image, size)
+    });
     #[cfg(not(target_os = "macos"))]
     None
 }
@@ -452,7 +459,8 @@ mod macos {
             .arg(path)
             .arg("--out")
             .arg(&out))?;
-        image::open(out).ok()
+        // sips는 화소를 돌리지 않고 방향만 적어 둔다.
+        Some(decode(&out)?.0)
     }
 
     fn with_quick_look(path: &Path, dir: &Path) -> Option<DynamicImage> {
@@ -589,5 +597,41 @@ mod tests {
         assert!(
             matches!(load(&heic), Loaded::Image { image, .. } if image.resolution() == [512, 256])
         );
+    }
+
+    /// 세로로 찍은 사진은 화소가 누워 있고 방향이 따로 적혀 있다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_turns_portrait_photos_upright() {
+        use image::ImageEncoder;
+        use image::codecs::jpeg::JpegEncoder;
+        let dir = tempfile::tempdir().unwrap();
+        let (jpg, heic) = (dir.path().join("a.jpg"), dir.path().join("a.heic"));
+        let picture = image::RgbImage::from_fn(800, 600, |x, _| match x < 400 {
+            true => image::Rgb([220, 20, 20]),
+            false => image::Rgb([20, 20, 220]),
+        });
+        // 방향 6(시계 방향으로 90도)만 적힌 EXIF
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut encoder = JpegEncoder::new(File::create(&jpg).unwrap());
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder.encode_image(&picture).unwrap();
+        let made = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(&jpg)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for path in [&jpg, &heic] {
+            let (small, size) = thumbnail(path).unwrap();
+            assert_eq!(size, Some([600, 800]), "{}", path.display());
+            assert_eq!((small.width(), small.height()), (384, 512));
+            // 돌리면 왼쪽(빨강)이 위로 간다.
+            let small = small.to_rgb8();
+            let (top, bottom) = (small.get_pixel(192, 50), small.get_pixel(192, 460));
+            assert!(top[0] > 150 && bottom[2] > 150, "{top:?} {bottom:?}");
+        }
     }
 }

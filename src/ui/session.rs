@@ -93,6 +93,11 @@ impl Session {
         self.listing.is_some()
     }
 
+    /// 목록이 지금 보이는 조건과 맞는지. 아니면 목록 전체에 하는 일을 받지 않는다.
+    pub fn settled(&self) -> bool {
+        self.listing.is_none() && !self.stale && self.applied == self.filter
+    }
+
     pub fn group_row(&mut self, id: i64) -> Result<&GroupRow> {
         self.groups.get(id, || self.db.group(id))
     }
@@ -191,12 +196,16 @@ impl Session {
     }
 
     fn after_choice(&mut self) -> Result<()> {
-        let before = self.detail.as_ref().is_some_and(|d| d.group.keeps > 0);
+        // `Db::totals`와 같은 기준: 이미 정리해서 하나만 남은 묶음은 세지 않는다.
+        let counted = |d: &Detail| d.group.keeps > 0 && d.group.active >= 2;
+        let before = self.detail.as_ref().is_some_and(counted);
         self.refresh_detail()?;
-        let after = self.detail.as_ref().is_some_and(|d| d.group.keeps > 0);
+        let after = self.detail.as_ref().is_some_and(counted);
         match (before, after) {
             (false, true) => self.totals.decided_groups += 1,
-            (true, false) => self.totals.decided_groups -= 1,
+            (true, false) => {
+                self.totals.decided_groups = self.totals.decided_groups.saturating_sub(1);
+            }
             _ => {}
         }
         Ok(())

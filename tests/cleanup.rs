@@ -363,7 +363,10 @@ fn code_that_can_destroy_files_is_only_where_we_know_it() {
         "File::options",
         "OpenOptions",
         "set_len",
+        "File::create_new",
+        "fs::copy",
         "trash::delete",
+        "remove_all",
         "\"rm\"",
     ];
     const KNOWN: &[(&str, usize)] = &[
@@ -371,7 +374,7 @@ fn code_that_can_destroy_files_is_only_where_we_know_it() {
         ("src/previews.rs", 1), // 미리보기를 만드는 임시 폴더
         ("src/scan.rs", 1),     // 스캔 중의 임시 보고서
         ("src/settings.rs", 3), // 설정 파일
-        ("src/trash.rs", 3),    // 휴지통으로 옮기기, 되돌리기, 휴지통의 정보 파일
+        ("src/trash.rs", 4),    // 되돌리기, 휴지통의 정보 파일 만들기(두 번 셈)와 정리
     ];
     fn visit(folder: &Path, found: &mut Vec<(String, usize)>) {
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -381,7 +384,7 @@ fn code_that_can_destroy_files_is_only_where_we_know_it() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let code = text.split("\nmod tests {").next().unwrap();
             let count = RISKY.iter().map(|r| code.matches(r).count()).sum();
             if count > 0 {
                 let name = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap();
@@ -397,4 +400,89 @@ fn code_that_can_destroy_files_is_only_where_we_know_it() {
     found.sort();
     let known: Vec<_> = KNOWN.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
     assert_eq!(found, known);
+}
+
+#[test]
+fn preferred_and_filter_folders_work_through_links() {
+    let s = setup(sample());
+    let link = s.f.root().join("바로가기");
+    std::os::unix::fs::symlink(s.f.root().join("a"), &link).unwrap();
+    let rule = Rule {
+        preferred: vec![link.clone()],
+        ..Default::default()
+    };
+    rule.apply(&s.db, &[1], &Progress::default()).unwrap();
+    let kept = s.db.files(1).unwrap().iter().position(|f| f.keep);
+    assert_eq!(kept, Some(0), "링크로 고른 폴더도 우선한다");
+    std::fs::create_dir(s.f.root().join("빈")).unwrap();
+    let count = |folder: &Path| {
+        let folder = falclone::paths::encode(folder);
+        let filter = Filter {
+            folder,
+            ..Default::default()
+        };
+        s.db.list(&filter).unwrap().len()
+    };
+    assert_eq!((count(&link), count(&s.f.root().join("빈"))), (3, 0));
+}
+
+/// 남길 파일을 읽는 동안 취소를 누른 것처럼, 확인 도중에 취소되는 비교
+#[test]
+fn cancel_during_a_long_comparison_moves_nothing() {
+    let mut f = Fixture::new();
+    f.group(&"가".repeat(40 << 20), &[("a/큰", 1), ("b/큰", 2)]);
+    let s = setup(f);
+    s.keep(1, &[0]);
+    s.plan(&open());
+    let progress = Progress::default();
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let cancel = &progress.cancel;
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        cleanup::execute(&s.db, &s.history, &s.trash, &open(), &progress).unwrap()
+    });
+    assert_eq!((done.files, done.skipped, done.cancelled), (0, 0, true));
+    assert!(s.exists("b/큰") && s.history.runs().unwrap().is_empty());
+}
+
+/// 옮긴 뒤 기록에 실패하는 휴지통: 첫 파일을 옮기고 나서 기록을 쓸 수 없게 만든다.
+struct LosesHistory(FolderTrash, PathBuf);
+impl Trash for LosesHistory {
+    fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
+        let place = self.0.trash(path)?;
+        let conn = rusqlite::Connection::open(&self.1)?;
+        conn.execute_batch("DROP TABLE item")?;
+        Ok(place)
+    }
+}
+
+#[test]
+fn a_run_that_breaks_midway_still_reports_what_it_moved() {
+    let s = setup(sample());
+    s.keep(1, &[0]);
+    s.plan(&open());
+    let trash = LosesHistory(
+        FolderTrash(s.f.root().join("휴지통")),
+        s.history.path().to_owned(),
+    );
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
+    assert!(done.run.is_some() && done.stopped.is_some());
+    assert!(s.exists("c/1"), "기록하지 못하면 더 옮기지 않는다");
+}
+
+#[test]
+fn does_not_save_over_a_result_that_was_not_closed() {
+    let s = setup(sample());
+    let target = s.f.root().join("백업.falclone");
+    std::fs::write(&target, "이전 결과").unwrap();
+    let log = s.f.root().join("백업.falclone-wal");
+    std::fs::write(&log, "남은 기록").unwrap();
+    assert!(s.db.save_as(&target).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), "이전 결과".as_bytes());
+    std::fs::remove_file(&log).unwrap();
+    s.db.save_as(&target).unwrap();
+    assert_eq!(Db::open(&target).unwrap().totals().unwrap().groups, 3);
 }

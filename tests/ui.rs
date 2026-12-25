@@ -225,13 +225,121 @@ fn shortcuts_are_off_while_a_dialog_is_open() {
 }
 
 #[test]
-fn protected_files_cannot_be_chosen() {
+fn protected_files_can_be_kept_so_their_copies_can_go() {
     let f = sample();
     let mut h = open(&f);
     app(&mut h).protection = Protection::only(&[f.root().join("a")]);
     press(&mut h, Key::Num1);
-    press(&mut h, Key::Num2);
-    assert_eq!(keeps(&mut h), [false, true, false]);
+    assert_eq!(keeps(&mut h), [true, false, false]);
+    let session = app(&mut h).session.as_ref().unwrap();
+    assert_eq!(session.totals.decided_groups, 1);
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+impl eframe::egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_file(h: &mut Harness<'static, Option<App>>, path: std::path::PathBuf) {
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
+    h.step();
+    settle(h);
+}
+
+/// 미리 보기 창이 떠 있을 때 다른 결과를 끌어다 놓으면, 확인하지 않은 결과가 정리될 수 있었다.
+#[test]
+fn dropping_a_result_does_not_swap_what_the_dialog_shows() {
+    let f = sample();
+    let mut h = open(&f);
+    let first = app(&mut h).session.as_ref().unwrap().db.path().to_owned();
+    let other = f.root().join("다른.falclone");
+    app(&mut h)
+        .session
+        .as_ref()
+        .unwrap()
+        .db
+        .save_as(&other)
+        .unwrap();
+    press(&mut h, Key::Num1);
+    h.get_by_label("휴지통으로 보내기…").click();
+    h.step();
+    settle(&mut h);
+    h.get_by_label("미리 보기");
+    drop_file(&mut h, other.clone());
+    assert_eq!(app(&mut h).session.as_ref().unwrap().db.path(), first);
+    h.get_by_label("미리 보기");
+    // 다른 길로 결과가 바뀌면 창도 닫힌다.
+    let ctx = h.ctx.clone();
+    app(&mut h).open_path(&ctx, &other);
+    h.run_steps(3);
+    assert!(h.query_by_label("미리 보기").is_none());
+    drop_file(&mut h, first.clone());
+    assert_eq!(app(&mut h).session.as_ref().unwrap().db.path(), first);
+}
+
+#[test]
+fn rules_wait_for_the_filtered_list() {
+    let f = sample();
+    let mut h = open(&f);
+    h.get_by_label("자동 고르기…").click();
+    h.run_steps(3);
+    h.get_by_label("지금 목록의 묶음 3개에 적용");
+    app(&mut h).session.as_mut().unwrap().filter.extensions = vec!["pdf".into()];
+    assert!(!app(&mut h).session.as_ref().unwrap().settled());
+    settle(&mut h);
+    h.get_by_label("지금 목록의 묶음 1개에 적용").click();
+    settle(&mut h);
+    assert_eq!(
+        app(&mut h).session.as_ref().unwrap().totals.decided_groups,
+        1
+    );
+}
+
+/// 다른 곳에서 결과가 바뀌어 숫자가 맞지 않아도 0 아래로 내려가지 않는다.
+#[test]
+fn clearing_after_a_run_does_not_break_the_count() {
+    let f = sample();
+    let mut h = open(&f);
+    app(&mut h).trash = std::sync::Arc::new(falclone::trash::FolderTrash(f.root().join("휴지통")));
+    press(&mut h, Key::Num1);
+    let session = app(&mut h).session.as_mut().unwrap();
+    for file in &session.db.files(2).unwrap()[1..] {
+        session
+            .db
+            .set_state(file.id, 2, falclone::db::FileState::Trashed)
+            .unwrap();
+    }
+    session.reload().unwrap();
+    assert_eq!(session.totals.decided_groups, 0);
+    session.clear_keeps().unwrap();
+    assert_eq!(session.totals.decided_groups, 0);
+}
+
+#[test]
+fn a_cancelled_rule_shows_what_was_already_chosen() {
+    let f = sample();
+    let mut h = open(&f);
+    let session = app(&mut h).session.as_mut().unwrap();
+    // 규칙이 일부를 고른 뒤 멈춘 것과 같은 상태
+    let first = session.db.files(3).unwrap()[0].id;
+    session.db.keep_only(3, &[first]).unwrap();
+    assert_eq!(session.totals.decided_groups, 0);
+    let ctx = h.ctx.clone();
+    app(&mut h).open_path(&ctx, &f.root().join("없음.json"));
+    settle(&mut h);
+    assert_eq!(
+        app(&mut h).session.as_ref().unwrap().totals.decided_groups,
+        1
+    );
 }
 
 #[test]

@@ -203,6 +203,8 @@ impl App {
 
     fn open_session(&mut self, ctx: &Context, path: &Path) -> Result<()> {
         self.session = Some(Session::open(path)?);
+        // 열려 있던 창은 이전 결과의 것이다. 미리 보기를 새 결과에 실행하면 안 된다.
+        self.dialog = None;
         // 묶음 번호의 뜻이 달라지므로 새로 시작한다.
         self.previews = Previews::new(ctx);
         self.settings.add_recent(path);
@@ -221,6 +223,10 @@ impl App {
     }
 
     fn finish(&mut self, ctx: &Context, result: Result<Outcome>) {
+        // 취소하거나 실패해도 그때까지 한 일은 결과 파일에 남아 있다.
+        if result.is_err() {
+            let _ = self.with_session(Session::reload);
+        }
         let result = result.and_then(|outcome| {
             match outcome {
                 Outcome::Opened(path) => self.open_session(ctx, &path)?,
@@ -294,6 +300,9 @@ impl App {
         if let Some(first) = done.errors.first() {
             text += &format!(" {}개는 실패했습니다. {first}", format::count(done.failed));
         }
+        if let Some(reason) = &done.stopped {
+            text += &format!(" 오류로 멈췄습니다: {reason}");
+        }
         self.notify(text);
         if let Some(notice) = &mut self.notice {
             notice.undo = done.run.filter(|_| done.files > 0);
@@ -322,7 +331,7 @@ impl App {
     fn apply_rule(&mut self, ctx: &Context, rule: Rule) -> Result<()> {
         self.dialog = None;
         self.settings.save(&self.data_dir)?;
-        let Some(session) = &self.session else {
+        let Some(session) = self.session.as_ref().filter(|s| s.settled()) else {
             return Ok(());
         };
         let (path, ids) = (session.db.path().to_owned(), session.ids.clone());
@@ -486,21 +495,8 @@ impl App {
                 s.focus(n);
                 Ok(())
             }),
-            Action::ToggleKeep(n) => {
-                let file = self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.detail.as_ref()?.files.get(n));
-                // 보호된 파일은 언제나 남으므로 고를 필요가 없다.
-                if file.is_some_and(|f| self.protection.covers_encoded(&f.path)) {
-                    self.with_session(|s| {
-                        s.focus(n);
-                        Ok(())
-                    })
-                } else {
-                    self.with_session(|s| s.toggle_keep(n))
-                }
-            }
+            // 보호된 파일도 고를 수 있어야 그 사본을 정리할 수 있다.
+            Action::ToggleKeep(n) => self.with_session(|s| s.toggle_keep(n)),
             Action::ClearKeeps => self.with_session(Session::clear_keeps),
             Action::AcceptAndNext => self.with_session(Session::accept_and_next),
             Action::Reveal(path) => paths::decode(&path).and_then(|p| platform::reveal(&p)),
@@ -632,7 +628,13 @@ impl App {
             self.job = None;
             self.finish(&ctx, result);
         }
-        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        // 창이 떠 있는 동안에는 그 뒤의 화면을 바꾸지 않는다.
+        for file in if self.dialog.is_none() {
+            dropped
+        } else {
+            vec![]
+        } {
             if file.path().is_file() {
                 actions.push(Action::Open(file.path().to_owned()));
             } else if self.session.is_none() {

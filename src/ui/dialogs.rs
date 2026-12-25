@@ -49,7 +49,8 @@ impl Dialog {
                 Self::Warnings { count, lines, list } => warnings(ui, *count, lines, list),
                 Self::Protected => protected(ui, shared.settings, actions),
                 Self::Rules(rule) => {
-                    let count = shared.session.map_or(0, |s| s.ids.len());
+                    let ready = shared.session.filter(|s| s.settled());
+                    let count = ready.map(|s| s.ids.len());
                     rules(ui, rule, shared.settings, count, actions);
                 }
                 Self::Plan { plan, list } => {
@@ -136,7 +137,7 @@ fn rules(
     ui: &mut Ui,
     rule: &mut Rule,
     settings: &mut Settings,
-    count: usize,
+    count: Option<usize>,
     actions: &mut Vec<Action>,
 ) {
     ui.heading("자동 고르기");
@@ -172,9 +173,15 @@ fn rules(
     ui.add_space(8.0);
     ui.checkbox(&mut rule.overwrite, "이미 고른 묶음도 다시 고르기");
     ui.add_space(8.0);
-    let label = format!("지금 목록의 묶음 {}개에 적용", format::count(count as u64));
+    let label = match count {
+        Some(count) => format!("지금 목록의 묶음 {}개에 적용", format::count(count as u64)),
+        None => "목록을 만드는 중…".into(),
+    };
     if ui
-        .add_enabled(count > 0, Button::new(RichText::new(label).strong()))
+        .add_enabled(
+            count.is_some_and(|n| n > 0),
+            Button::new(RichText::new(label).strong()),
+        )
         .clicked()
     {
         actions.push(Action::ApplyRule(Rule {
