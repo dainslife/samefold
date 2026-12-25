@@ -38,12 +38,16 @@ jobs:
           restore-keys: test-${{ matrix.os }}-
       - name: fclones 설치
         run: '[ -x ~/.cargo/bin/fclones ] || cargo install fclones --version "$FCLONES_VERSION" --locked'
-      - name: 한글 글꼴 (Linux)
+      - name: 한글 글꼴과 ffmpeg (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk ffmpeg
+        env:
+          DEBIAN_FRONTEND: noninteractive
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+        env:
+          FALCLONE_REQUIRE_FFMPEG: ${{ runner.os == 'Linux' && '1' || '' }}
       - name: 진짜 휴지통으로 보내고 되돌리기 (macOS)
         if: runner.os == 'macOS'
         run: cargo test --locked --test system_trash -- --ignored

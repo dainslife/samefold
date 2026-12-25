@@ -3,14 +3,20 @@
 //! 한 묶음의 파일은 내용이 같으므로 묶음마다 한 번만 만든다.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+
+use crate::format;
 
 /// 썸네일 긴 변의 픽셀 수
 const SIDE: u32 = 512;
@@ -23,6 +29,9 @@ const MAX_PIXELS: u64 = 64_000_000;
 const MAX_IMAGE_BYTES: u64 = 128 << 20;
 /// 이보다 크면 한 번에 하나씩만 푼다.
 const BIG_PIXELS: u64 = 16_000_000;
+
+/// 임시 폴더 이름에 쓰는 번호
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub enum Loaded {
     Image {
@@ -202,11 +211,103 @@ pub fn load(path: &Path) -> Loaded {
     if let Some(text) = text_head(path) {
         return Loaded::Text(text);
     }
-    #[cfg(target_os = "macos")]
-    if let Some(image) = macos::thumbnail(path) {
-        return to_loaded(image, None);
+    match external(path) {
+        Some(image) => to_loaded(image, None),
+        None => Loaded::None,
     }
-    Loaded::None
+}
+
+/// image 크레이트가 못 읽는 형식은 다른 프로그램으로 그림을 만든다.
+/// macOS 기능을 먼저 쓰고, 동영상은 ffmpeg가 설치되어 있을 때만 ffmpeg로도 해 본다.
+fn external(path: &Path) -> Option<DynamicImage> {
+    let video = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(format::is_video);
+    let ffmpeg = if video { find_ffmpeg() } else { None };
+    if cfg!(not(target_os = "macos")) && ffmpeg.is_none() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "falclone-preview-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).ok()?;
+    #[cfg(target_os = "macos")]
+    let image = macos::thumbnail(path, &dir, video);
+    #[cfg(not(target_os = "macos"))]
+    let image = None;
+    let image = image.or_else(|| video_frame(ffmpeg?, path, &dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    image
+}
+
+/// 설치된 ffmpeg. 앱에 넣어 배포하지 않는다.
+fn find_ffmpeg() -> Option<&'static Path> {
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path)
+                // Finder에서 연 앱은 셸의 PATH를 물려받지 않는다.
+                .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("ffmpeg"))
+                .find(|file| file.is_file())
+        })
+        .as_deref()
+}
+
+/// 동영상의 한 장면. 첫 장면은 검은 화면인 경우가 많아 1초 지점을 먼저 본다.
+fn video_frame(ffmpeg: &Path, path: &Path, dir: &Path) -> Option<DynamicImage> {
+    let out = dir.join("frame.png");
+    let mut input = OsString::from("file:");
+    input.push(path);
+    let scale =
+        format!("scale=w='min({SIDE},iw)':h='min({SIDE},ih)':force_original_aspect_ratio=decrease");
+    ["1", "0"].into_iter().find_map(|second| {
+        run(Command::new(ffmpeg)
+            // 재생 목록 형식이라도 네트워크에는 접속하지 않게 한다.
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+            ])
+            .args(["-threads", "1", "-ss", second, "-i"])
+            .arg(&input)
+            .args(["-map", "0:V:0", "-frames:v", "1", "-vf", &scale])
+            .arg(&out))?;
+        // 1초보다 짧으면 ffmpeg는 성공으로 끝나지만 파일이 없다.
+        image::open(&out).ok()
+    })
+}
+
+/// 10초 안에 성공으로 끝나야 한다.
+fn run(command: &mut Command) -> Option<()> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success().then_some(()),
+            Ok(None) if start.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn to_loaded(image: DynamicImage, original: Option<[u32; 2]>) -> Loaded {
@@ -282,26 +383,14 @@ fn text_head(path: &Path) -> Option<String> {
     (!odd).then(|| text.replace('\t', "    ").replace('\r', ""))
 }
 
-/// image 크레이트가 못 읽는 형식(HEIC, RAW, 동영상, PDF 등)은 macOS에 맡긴다.
+/// macOS에 들어 있는 기능(HEIC, RAW, 동영상, PDF 등)
 #[cfg(target_os = "macos")]
-pub mod macos {
+mod macos {
     use super::*;
-    use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    pub fn thumbnail(path: &Path) -> Option<DynamicImage> {
-        let dir = std::env::temp_dir().join(format!(
-            "falclone-preview-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir).ok()?;
-        let image = with_sips(path, &dir).or_else(|| with_quick_look(path, &dir));
-        let _ = std::fs::remove_dir_all(&dir);
-        image
+    pub fn thumbnail(path: &Path, dir: &Path, video: bool) -> Option<DynamicImage> {
+        let still = if video { None } else { with_sips(path, dir) };
+        still.or_else(|| with_quick_look(path, dir))
     }
 
     fn with_sips(path: &Path, dir: &Path) -> Option<DynamicImage> {
@@ -325,29 +414,6 @@ pub mod macos {
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "png"))?;
         image::open(png).ok()
-    }
-
-    fn run(command: &mut Command) -> Option<()> {
-        let mut child: Child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.success().then_some(()),
-                Ok(None) if start.elapsed() < Duration::from_secs(10) => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
     }
 }
 
@@ -381,6 +447,51 @@ mod tests {
         assert!(decode(&fake).is_none());
         assert!(matches!(load(&dir.path().join("없음")), Loaded::None));
         assert!(matches!(load(dir.path()), Loaded::None));
+    }
+
+    fn clip() -> PathBuf {
+        // 640×360, 첫 1초는 검은색이고 그 뒤 2초는 빨간색
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/clip.mp4")
+    }
+
+    /// CI의 Linux에는 ffmpeg를 설치하고 `FALCLONE_REQUIRE_FFMPEG=1`로 반드시 실행한다.
+    #[test]
+    fn ffmpeg_reads_video_frames() {
+        let Some(ffmpeg) = find_ffmpeg() else {
+            assert_ne!(std::env::var("FALCLONE_REQUIRE_FFMPEG").as_deref(), Ok("1"));
+            eprintln!("ffmpeg가 없어 건너뜀");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let frame = video_frame(ffmpeg, &clip(), dir.path()).unwrap().to_rgb8();
+        assert_eq!(frame.dimensions(), (512, 288));
+        let center = frame.get_pixel(256, 144);
+        assert!(center[0] > 200 && center[1] < 50, "{center:?}");
+
+        // 1초보다 짧은 영상은 첫 장면을 쓴다. 이름의 특수 문자도 그대로 넘긴다.
+        let short = dir.path().join("-짧은: 100% 영상.MKV");
+        let made = Command::new(ffmpeg)
+            .args(["-v", "error", "-nostdin", "-t", "0.5", "-i"])
+            .arg(clip())
+            .args(["-vf", "scale=64:36"])
+            .arg(&short)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(
+            matches!(load(&short), Loaded::Image { image, original: None } if image.resolution() == [64, 36])
+        );
+        let broken = dir.path().join("깨진.mp4");
+        std::fs::write(&broken, [0u8; 5000]).unwrap();
+        assert!(video_frame(ffmpeg, &broken, dir.path()).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reads_video_without_ffmpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = macos::thumbnail(&clip(), dir.path(), true).unwrap();
+        assert!(image.width() > image.height() && image.width() <= SIDE);
     }
 
     #[cfg(target_os = "macos")]

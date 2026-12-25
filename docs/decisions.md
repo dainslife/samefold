@@ -94,3 +94,14 @@ MVP에서는 번역 구조를 넣지 않았다. 영어가 필요해지면 `src/u
 환경 변수(`FALCLONE_*`)·번들 ID(`io.github.dainslife.falclone`)를 모두 맞췄다.
 릴리스 전이라 이전 `.samefold` 파일과 데이터 폴더를 옮기는 코드는 넣지 않았다. 저장소 이름은 그대로 `samefold`다.
 fclones 제작자의 공식 `fclones-gui`와 혼동하지 않도록 README에 비공식 프로젝트임을 적는다.
+
+## 15. 동영상 미리보기는 macOS 기능 먼저, ffmpeg는 있을 때만 (2026-12-25)
+
+- macOS에서는 `qlmanage`(훑어보기)로 만든다. 추가 설치가 필요 없고 8번의 HEIC·PDF와 같은 길을 쓴다.
+  AVFoundation을 직접 부르면 시점을 고를 수 있지만 코드와 의존성이 늘어 쓰지 않는다.
+- 훑어보기가 못 읽는 형식(MKV, WebM, AVI 등)과 Linux에서는 `PATH`, `/opt/homebrew/bin`, `/usr/local/bin`에
+  ffmpeg가 있을 때만 쓴다. ffmpeg는 빌드 방식에 따라 라이선스가 LGPL이나 GPL이고 크기도 커서 앱에 넣지 않는다.
+- ffmpeg에는 `-protocol_whitelist file`을 주어 재생 목록 형식의 파일이 네트워크에 접속하지 못하게 한다.
+- 1초 지점의 장면을 쓰고, 그보다 짧으면 첫 장면을 쓴다. 프로그램마다 10초가 지나면 멈춘다.
+- 요청·캐시는 그림과 같다: 보이는 묶음만, 묶음마다 한 번, 긴 변 512픽셀, 캐시 96MB.
+- 만들지 못하면 재생 아이콘과 확장자를 보여 준다.

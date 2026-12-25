@@ -2,6 +2,15 @@
 
 use chrono::{DateTime, Local};
 
+/// 동영상으로 다루는 확장자(소문자)
+pub const VIDEO: &[&str] = &[
+    "mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mts", "m2ts", "mpg", "mpeg", "3gp", "flv",
+];
+
+pub fn is_video(extension: &str) -> bool {
+    VIDEO.iter().any(|v| v.eq_ignore_ascii_case(extension))
+}
+
 /// Finder처럼 1000 단위로 나타낸다.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];

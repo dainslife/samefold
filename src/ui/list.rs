@@ -21,12 +21,7 @@ const KINDS: &[(&str, &[&str])] = &[
             "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2",
         ],
     ),
-    (
-        "동영상",
-        &[
-            "mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mts", "m2ts", "mpg", "3gp",
-        ],
-    ),
+    ("동영상", format::VIDEO),
     (
         "음악",
         &[

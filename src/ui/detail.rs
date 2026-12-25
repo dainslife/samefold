@@ -1,8 +1,8 @@
 //! 오른쪽: 묶음의 파일을 나란히 비교
 
 use eframe::egui::{
-    Align2, Button, Color32, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo,
+    Align2, Button, Color32, FontId, Id, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo,
 };
 
 use super::widgets::{badge, elided, keep_color, muted_color, trash_color};
@@ -228,6 +228,8 @@ impl Card<'_> {
         let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
         painter.rect_filled(frame, 5.0, ui.visuals().extreme_bg_color);
         let weak = ui.visuals().weak_text_color();
+        let ext = paths::extension(&self.file.path);
+        let video = format::is_video(&ext);
         match self.preview {
             Some(Preview::Image { texture, original }) => {
                 let size = texture.resolution_vec2();
@@ -242,6 +244,11 @@ impl Card<'_> {
                     uv,
                     Color32::WHITE.gamma_multiply(opacity),
                 );
+                if video {
+                    let center = frame.left_bottom() + Vec2::new(18.0, -18.0);
+                    painter.circle_filled(center, 12.0, Color32::from_black_alpha(150));
+                    painter.add(play(center, 6.0, Color32::WHITE));
+                }
                 if let Some([w, h]) = original {
                     let text = format!("{w} × {h}");
                     let font = FontId::proportional(11.0);
@@ -259,14 +266,19 @@ impl Card<'_> {
                 painter.galley(frame.min + Vec2::new(8.0, 28.0), galley, color);
             }
             Some(Preview::None) => {
-                let ext = paths::extension(&self.file.path).to_uppercase();
+                let mut center = frame.center();
+                if video {
+                    painter.add(play(center - Vec2::new(0.0, 18.0), 22.0, weak));
+                    center.y += 28.0;
+                }
+                let ext = ext.to_uppercase();
                 let text = if ext.is_empty() {
                     "미리보기 없음".into()
                 } else {
                     ext
                 };
                 painter.text(
-                    frame.center(),
+                    center,
                     Align2::CENTER_CENTER,
                     text,
                     FontId::proportional(22.0),
@@ -284,4 +296,11 @@ impl Card<'_> {
             }
         }
     }
+}
+
+/// 동영상 표시(재생 삼각형)
+fn play(center: Pos2, radius: f32, color: Color32) -> Shape {
+    let points = [(-0.6, -0.9), (1.0, 0.0), (-0.6, 0.9)];
+    let points = points.map(|(x, y)| center + Vec2::new(x, y) * radius);
+    Shape::convex_polygon(points.to_vec(), color, Stroke::NONE)
 }

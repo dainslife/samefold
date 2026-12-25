@@ -13,7 +13,8 @@ fclones 제작자가 만든 공식 GUI [fclones-gui](https://github.com/pkolaczk
 
 - 폴더 여러 개를 한 번에 스캔(최소 크기, 숨김 파일 옵션, 단계별 진행, 취소)
 - 낭비 용량이 큰 묶음부터 보기, 종류·폴더·이름으로 거르기
-- 그림과 글자 미리보기. macOS에서는 HEIC, RAW, 동영상, PDF도
+- 그림과 글자 미리보기. macOS에서는 HEIC, RAW, PDF도
+- 동영상의 한 장면 미리보기. macOS 기능을 쓰고, macOS가 못 읽는 형식과 Linux에서는 [ffmpeg](https://ffmpeg.org)가 설치되어 있으면 씁니다(앱에는 들어 있지 않음)
 - 우선 폴더와 수정일로 남길 파일 자동 고르기
 - 보내기 전 미리 보기, 기록, 되돌리기
 - 결과를 저장하고 이어서 작업하기, fclones가 만든 JSON 보고서 열기
@@ -71,7 +72,7 @@ cargo test                 # fclones가 없으면 스캔 테스트 하나는 건
 scripts/bundle_macos.sh    # macOS에서 dist/Falclone.app 만들기
 ```
 
-개발 규칙은 [AGENTS.md](AGENTS.md), 설계 결정은 [docs/decisions.md](docs/decisions.md)에 있습니다.
+개발 규칙은 [AGENTS.md](AGENTS.md), 설계 결정은 [docs/decisions.md](docs/decisions.md), 다음 계획은 [docs/roadmap.md](docs/roadmap.md)에 있습니다.
 
 ## 라이선스
 
