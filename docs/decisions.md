@@ -78,3 +78,12 @@ Finder 방식(AppleScript)은 추가 권한이 필요하고, 휴지통이 없는
 
 `history.sqlite`에 "보내는 중"으로 적은 다음 옮긴다. 중간에 앱이 꺼지면 "확인 필요"로 보인다.
 되돌릴 때는 원래 자리에 무엇이든 있으면 덮어쓰지 않고, 휴지통의 파일이 기록과 다르면 옮기지 않는다.
+
+## 12. macOS 배포물은 서명하지 않은 universal 앱
+
+`scripts/bundle_macos.sh`가 arm64와 x86_64를 각각 만들어 `lipo`로 합친다. fclones 0.35.0도 같은 방법으로 만들어
+`Contents/MacOS/`에 넣는다. 라이선스 문구는 `scripts/third_party.py`가 두 프로그램의 의존성에서 모아 앱에 넣는다.
+
+## 13. 화면 언어는 한국어만
+
+MVP에서는 번역 구조를 넣지 않았다. 영어가 필요해지면 `src/ui`, `src/cleanup.rs`, `src/scan.rs`의 문자열을 모은다.

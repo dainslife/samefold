@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,6 +19,8 @@ const WORKERS: usize = 2;
 const MAX_QUEUE: usize = 16;
 /// 이보다 큰 그림은 직접 풀지 않는다(한 번에 약 200MB).
 const MAX_PIXELS: u64 = 64_000_000;
+/// 압축된 그림 파일의 최대 크기. 디코더가 파일 전체를 읽는 형식이 있다.
+const MAX_IMAGE_BYTES: u64 = 128 << 20;
 /// 이보다 크면 한 번에 하나씩만 푼다.
 const BIG_PIXELS: u64 = 16_000_000;
 
@@ -218,7 +220,15 @@ fn to_loaded(image: DynamicImage, original: Option<[u32; 2]>) -> Loaded {
 
 fn decode(path: &Path) -> Option<(DynamicImage, [u32; 2])> {
     static BIG: Mutex<()> = Mutex::new(());
-    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let file = File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    // 확장자는 믿지 않는다. 이름만 .jpg인 큰 파일을 디코더가 통째로 읽을 수 있다.
+    let mut reader = ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
+        .ok()?;
+    reader.format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_PIXELS * 4);
     reader.limits(limits);
@@ -365,6 +375,10 @@ mod tests {
         let zeros = dir.path().join("a.bin");
         std::fs::write(&zeros, [0u8; 100]).unwrap();
         assert!(matches!(load(&zeros), Loaded::None) || cfg!(target_os = "macos"));
+        // 확장자만 그림인 파일은 풀지 않는다.
+        let fake = dir.path().join("a.jpg");
+        std::fs::write(&fake, [0u8; 100]).unwrap();
+        assert!(decode(&fake).is_none());
         assert!(matches!(load(&dir.path().join("없음")), Loaded::None));
         assert!(matches!(load(dir.path()), Loaded::None));
     }
