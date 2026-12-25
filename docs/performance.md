@@ -1,6 +1,6 @@
 # 대용량 측정
 
-2026-12-25, Linux x86_64 가상 머신(4코어, 16GB, SSD), release 빌드. macOS에서는 아직 재지 않았다.
+2026-12-25, Linux x86_64 가상 머신(4코어, 16GB, SSD), release 빌드.
 데이터는 실제로 존재하는 빈(sparse) 파일이고, 가져올 때 모든 파일의 크기와 수정일을 읽는다.
 
 | | 목표 (10만 묶음) | 10만 묶음 · 30만 파일 | 100만 묶음 · 300만 파일 |
@@ -20,12 +20,41 @@
 - fclones 자체의 메모리와 시간은 별도 프로세스라 여기에 없다.
 - 큰 사진을 풀 때는 한 장에 최대 약 256MB를 잠깐 더 쓸 수 있다(1,600만 화소가 넘으면 한 번에 한 장).
 
+## macOS
+
+2026-12-25, GitHub Actions의 가상 Mac(Apple M1, 3코어, 7GB, macOS 26.7), 묶음 10만 개·파일 30만 개. 실제 Mac은 이보다 빠를 것이다.
+
+| | 값 |
+|---|---|
+| JSON 보고서를 열어 첫 화면까지 | 6.7초 (대부분 파일 30만 개의 정보를 읽는 시간) |
+| 저장된 결과 다시 열기 | 0.07초 |
+| 스크롤 한 프레임 (99% / 최대) | 3.9 / 9.6ms |
+| 고르고 다음 (99% / 최대) | 2.6 / 8.9ms |
+| 최대 메모리, 창 없이 | 120MB |
+
+커밋 메시지에 `[perf]`를 넣어 푸시하면 CI가 `scripts/bench_macos.sh`로 다시 잰다.
+
+## 비슷한 이미지
+
+Linux 4코어. 이미지를 읽는 시간이 거의 전부이고, 두 번째부터는 바뀐 파일만 읽는다.
+
+| | 값 |
+|---|---|
+| 1,200만 화소 JPEG 읽기 | 1초에 약 50장 (10만 장이면 약 33분) |
+| 그때의 최대 메모리 | 160MB |
+| 지문 10만 개에서 가까운 것 찾기 (엄격하게 / 조금 넓게) | 0.6 / 2.4초 |
+| 지문 50만 개에서 가까운 것 찾기 (엄격하게 / 조금 넓게) | 7.2 / 44초 |
+
+macOS에서 HEIC와 RAW는 파일마다 `sips`를 실행하므로 더 느리다.
+
 ## 다시 재기
 
 ```sh
 cargo run --release --example fake_report -- /tmp/fake 100000
 cargo run --release --example bench_import -- /tmp/fake/report.json
 cargo run --release --example bench_ui -- /tmp/fake/report.json
+cargo run --release --example bench_similar -- <이미지 폴더>
+cargo test --release --lib similar -- --ignored --nocapture
 ```
 
 ## 찾아서 고친 것
