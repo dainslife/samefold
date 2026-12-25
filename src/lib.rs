@@ -6,5 +6,6 @@ pub mod jobs;
 pub mod paths;
 pub mod previews;
 pub mod report;
+pub mod safety;
 pub mod settings;
 pub mod ui;

@@ -1,8 +1,10 @@
 //! 화면 전체. 부품은 [`Action`]을 돌려주고, 실제 처리는 [`App`]이 한곳에서 한다.
 
+mod detail;
 pub mod fonts;
 mod home;
 mod list;
+mod platform;
 mod session;
 pub mod widgets;
 
@@ -17,6 +19,8 @@ pub use session::{Detail, Session};
 
 use crate::db::{self, Baseline, Cancelled, EXTENSION};
 use crate::jobs::{Job, JobState, Unit};
+use crate::previews::Previews;
+use crate::safety::Protection;
 use crate::settings::{self, Settings};
 use crate::{format, paths};
 
@@ -28,6 +32,13 @@ pub enum Action {
     CloseSession,
     PickFilterFolder,
     Select(usize),
+    Focus(usize),
+    ToggleKeep(usize),
+    ClearKeeps,
+    AcceptAndNext,
+    /// 이스케이프된 경로
+    Reveal(String),
+    OpenFile(String),
     Error(String),
 }
 
@@ -47,6 +58,8 @@ pub struct App {
     data_dir: PathBuf,
     pub settings: Settings,
     pub session: Option<Session>,
+    previews: Previews,
+    protection: Protection,
     job: Option<Job<Outcome>>,
     notice: Option<Notice>,
 }
@@ -59,8 +72,11 @@ impl App {
             style.spacing.button_padding = egui::vec2(10.0, 5.0);
             style.spacing.interact_size.y = 26.0;
         });
+        let settings = Settings::load(&data_dir);
         Self {
-            settings: Settings::load(&data_dir),
+            protection: Protection::new(&settings.protected),
+            previews: Previews::new(ctx),
+            settings,
             data_dir,
             session: None,
             job: None,
@@ -100,11 +116,13 @@ impl App {
         }
     }
 
-    fn finish(&mut self, _ctx: &Context, result: Result<Outcome>) {
+    fn finish(&mut self, ctx: &Context, result: Result<Outcome>) {
         let result = result.and_then(|outcome| {
             match outcome {
                 Outcome::Opened(path) => {
                     self.session = Some(Session::open(&path)?);
+                    // 묶음 번호의 뜻이 달라지므로 새로 시작한다.
+                    self.previews = Previews::new(ctx);
                     self.settings.add_recent(&path);
                     self.settings.save(&self.data_dir)?;
                 }
@@ -172,10 +190,37 @@ impl App {
                 }
                 Ok(())
             }
-            Action::Select(n) => self.session.as_mut().map_or(Ok(()), |s| s.select(n)),
+            Action::Select(n) => self.with_session(|s| s.select(n)),
+            Action::Focus(n) => self.with_session(|s| {
+                s.focus(n);
+                Ok(())
+            }),
+            Action::ToggleKeep(n) => {
+                let file = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.detail.as_ref()?.files.get(n));
+                // 보호된 파일은 언제나 남으므로 고를 필요가 없다.
+                if file.is_some_and(|f| self.protection.covers_encoded(&f.path)) {
+                    self.with_session(|s| {
+                        s.focus(n);
+                        Ok(())
+                    })
+                } else {
+                    self.with_session(|s| s.toggle_keep(n))
+                }
+            }
+            Action::ClearKeeps => self.with_session(Session::clear_keeps),
+            Action::AcceptAndNext => self.with_session(Session::accept_and_next),
+            Action::Reveal(path) => paths::decode(&path).and_then(|p| platform::reveal(&p)),
+            Action::OpenFile(path) => paths::decode(&path).and_then(|p| platform::open(&p)),
             Action::Error(text) => Err(anyhow::anyhow!(text)),
         };
         self.report(result);
+    }
+
+    fn with_session(&mut self, work: impl FnOnce(&mut Session) -> Result<()>) -> Result<()> {
+        self.session.as_mut().map_or(Ok(()), work)
     }
 
     fn pick_save_as(&mut self, ctx: &Context) {
@@ -227,6 +272,37 @@ impl App {
         if ctx.egui_wants_keyboard_input() || ctx.any_popup_open() {
             return;
         }
+        for (key, delta) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+            if pressed(Modifiers::NONE, key) {
+                session.move_focus(delta);
+            }
+        }
+        let cursor = session.detail.as_ref().map_or(0, |d| d.cursor);
+        if pressed(Modifiers::NONE, Key::Space) {
+            actions.push(Action::ToggleKeep(cursor));
+        }
+        if pressed(Modifiers::NONE, Key::Enter) {
+            actions.push(Action::AcceptAndNext);
+        }
+        if pressed(Modifiers::NONE, Key::X) {
+            actions.push(Action::ClearKeeps);
+        }
+        let digits = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (n, key) in digits.into_iter().enumerate() {
+            if pressed(Modifiers::NONE, key) {
+                actions.push(Action::ToggleKeep(n));
+            }
+        }
         let steps = [
             (Key::ArrowDown, 1),
             (Key::J, 1),
@@ -259,6 +335,7 @@ impl App {
                 actions.push(Action::Open(file.path().to_owned()));
             }
         }
+        self.previews.poll(&ctx);
         self.shortcuts(&ctx, &mut actions);
         if let Some(session) = &mut self.session
             && let Err(error) = session.update_list(&ctx)
@@ -273,7 +350,15 @@ impl App {
                 .default_size(340.0)
                 .size_range(260.0..=620.0)
                 .show(ui, |ui| list::show(ui, session, &mut actions));
-            CentralPanel::default().show(ui, |_ui| {});
+            CentralPanel::default().show(ui, |ui| {
+                detail::show(
+                    ui,
+                    session,
+                    &mut self.previews,
+                    &self.protection,
+                    &mut actions,
+                );
+            });
         } else {
             CentralPanel::default().show(ui, |ui| home::show(ui, &mut self.settings, &mut actions));
         }
@@ -368,6 +453,12 @@ fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
             format::count(totals.files),
         ));
         ui.strong(format::bytes(totals.waste));
+        if totals.decided_groups > 0 {
+            ui.label(format!(
+                "· 고른 묶음 {}개",
+                format::count(totals.decided_groups)
+            ));
+        }
         if totals.skipped_files > 0 {
             ui.weak(format!("(제외 {}개)", format::count(totals.skipped_files)))
                 .on_hover_text("없어졌거나, 읽을 수 없거나, 스캔 뒤에 바뀐 파일입니다.");

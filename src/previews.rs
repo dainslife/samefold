@@ -354,7 +354,7 @@ mod tests {
             .unwrap();
         match load(&png) {
             Loaded::Image { image, original } => {
-                assert_eq!(image.size(), [512, 256]);
+                assert_eq!(image.resolution(), [512, 256]);
                 assert_eq!(original, Some([2000, 1000]));
             }
             _ => panic!("그림이어야 함"),
@@ -386,6 +386,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
-        assert!(matches!(load(&heic), Loaded::Image { image, .. } if image.size() == [512, 256]));
+        assert!(
+            matches!(load(&heic), Loaded::Image { image, .. } if image.resolution() == [512, 256])
+        );
     }
 }

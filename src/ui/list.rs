@@ -101,7 +101,7 @@ fn filters(ui: &mut Ui, session: &mut Session, actions: &mut Vec<Action>) {
         } else {
             let full = paths::display(&session.filter.folder);
             let name = paths::display(paths::split(&session.filter.folder).1);
-            let button = egui::Button::new(format!("✖ {name}")).truncate();
+            let button = egui::Button::new(format!("× {name}")).truncate();
             if ui.add(button).on_hover_text(full).clicked() {
                 session.filter.folder.clear();
             }

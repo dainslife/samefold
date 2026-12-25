@@ -118,3 +118,56 @@ fn shows_errors_for_bad_files() {
     settle(&mut h);
     h.get_by_label_contains("보고서를 열 수 없음");
 }
+
+fn keeps(h: &mut Harness<'static, Option<App>>) -> Vec<bool> {
+    let detail = app(h).session.as_ref().unwrap().detail.as_ref().unwrap();
+    detail.files.iter().map(|f| f.keep).collect()
+}
+
+fn press(h: &mut Harness<'static, Option<App>>, key: Key) {
+    h.key_press(key);
+    h.step();
+    h.step();
+}
+
+#[test]
+fn chooses_files_with_keyboard() {
+    let f = sample();
+    let mut h = open(&f);
+    press(&mut h, Key::ArrowRight);
+    press(&mut h, Key::Space);
+    assert_eq!(keeps(&mut h), [false, true, false]);
+    assert_eq!(h.query_all_by_label("파일 바다.jpg").count(), 3);
+}
+
+#[test]
+fn number_keys_enter_and_clear() {
+    let f = sample();
+    let mut h = open(&f);
+    press(&mut h, Key::Num3);
+    press(&mut h, Key::Num1);
+    assert_eq!(keeps(&mut h), [true, false, true]);
+    press(&mut h, Key::X);
+    assert_eq!(keeps(&mut h), [false; 3]);
+    press(&mut h, Key::ArrowRight);
+    press(&mut h, Key::Enter);
+    let session = app(&mut h).session.as_ref().unwrap();
+    assert_eq!(session.selected, Some(1));
+    assert_eq!(session.totals.decided_groups, 1);
+    press(&mut h, Key::ArrowUp);
+    // 다시 돌아와도 커서 위치(두 번째 파일)만 남기로 되어 있다.
+    assert_eq!(keeps(&mut h), [false, true, false]);
+}
+
+#[test]
+fn typing_in_search_does_not_trigger_shortcuts() {
+    let f = sample();
+    let mut h = open(&f);
+    app(&mut h).session.as_mut().unwrap().focus_search = true;
+    h.step();
+    h.step();
+    press(&mut h, Key::Space);
+    press(&mut h, Key::Num1);
+    press(&mut h, Key::Enter);
+    assert_eq!(keeps(&mut h), [false; 3]);
+}

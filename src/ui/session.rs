@@ -8,7 +8,7 @@ use anyhow::Result;
 use eframe::egui::Context;
 
 use super::widgets::ListState;
-use crate::db::{Db, FileRow, Filter, GroupRow, RowCache, Totals};
+use crate::db::{Db, FileRow, FileState, Filter, GroupRow, RowCache, Totals};
 
 /// 지금 비교 중인 묶음
 pub struct Detail {
@@ -34,6 +34,8 @@ pub struct Session {
     pub list_state: ListState,
     pub detail_state: ListState,
     pub focus_search: bool,
+    /// 비교 화면의 한 줄에 놓인 카드 수
+    pub columns: usize,
     groups: RowCache<GroupRow>,
 }
 
@@ -55,6 +57,7 @@ impl Session {
             list_state: ListState::default(),
             detail_state: ListState::default(),
             focus_search: false,
+            columns: 1,
             groups: RowCache::new(512),
             db,
         };
@@ -103,6 +106,68 @@ impl Session {
             cursor: cursor.min(files.len().saturating_sub(1)),
             files,
         });
+        Ok(())
+    }
+
+    /// 비교 화면에서 파일을 가리킨다.
+    pub fn focus(&mut self, n: usize) {
+        if let Some(detail) = &mut self.detail {
+            detail.cursor = n.min(detail.files.len().saturating_sub(1));
+            self.detail_state
+                .reveal(detail.cursor / self.columns.max(1));
+        }
+    }
+
+    pub fn move_focus(&mut self, delta: isize) {
+        if let Some(detail) = &self.detail {
+            self.focus(detail.cursor.saturating_add_signed(delta));
+        }
+    }
+
+    pub fn toggle_keep(&mut self, n: usize) -> Result<()> {
+        self.focus(n);
+        let file = self.detail.as_ref().and_then(|d| d.files.get(n));
+        let Some(file) = file.filter(|f| f.state == FileState::Present) else {
+            return Ok(());
+        };
+        self.db.set_keep(file, !file.keep)?;
+        self.after_choice()
+    }
+
+    pub fn clear_keeps(&mut self) -> Result<()> {
+        if let Some(detail) = &self.detail {
+            self.db.keep_only(detail.group.id, &[])?;
+            self.after_choice()?;
+        }
+        Ok(())
+    }
+
+    /// 아직 고르지 않았으면 가리킨 파일을 남기고, 다음 묶음으로 간다.
+    pub fn accept_and_next(&mut self) -> Result<()> {
+        if let Some(detail) = &self.detail
+            && detail.group.keeps == 0
+        {
+            let Some(file) = detail.files.get(detail.cursor) else {
+                return Ok(());
+            };
+            if file.state != FileState::Present {
+                return Ok(());
+            }
+            self.db.keep_only(detail.group.id, &[file.id])?;
+            self.after_choice()?;
+        }
+        self.move_selection(1)
+    }
+
+    fn after_choice(&mut self) -> Result<()> {
+        let before = self.detail.as_ref().is_some_and(|d| d.group.keeps > 0);
+        self.refresh_detail()?;
+        let after = self.detail.as_ref().is_some_and(|d| d.group.keeps > 0);
+        match (before, after) {
+            (false, true) => self.totals.decided_groups += 1,
+            (true, false) => self.totals.decided_groups -= 1,
+            _ => {}
+        }
         Ok(())
     }
 
