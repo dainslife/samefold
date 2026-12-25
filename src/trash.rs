@@ -161,27 +161,17 @@ mod freedesktop {
         make_private(&own)?;
         match is_own(&own, uid) {
             true => Ok(own),
-            false => Err(io::ErrorKind::PermissionDenied.into()),
+            false => Err(io::Error::other(
+                "디스크의 휴지통 폴더가 다른 사용자의 것으로 보임",
+            )),
         }
     }
 
-    /// 다른 사람의 폴더나 심볼릭 링크로 보내지 않는다. 폴더 주인이 파일을 지울 수 있다.
+    /// 내 것으로 보이는 진짜 폴더인지. 폴더 주인은 안의 파일을 지울 수 있다.
+    /// 주인을 구분하지 않게 연결한 디스크에서는 남의 것과 구별할 수 없으므로 쓰지 않는다.
     fn is_own(folder: &Path, uid: u32) -> bool {
-        folder
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || has_no_owners(folder, uid)))
-    }
-
-    /// 주인을 구분하지 않는 디스크(FAT, 옵션 없는 NTFS나 SMB)에서는 모두 한 사람의 것으로 보인다.
-    /// 종류로 짐작하지 않고, 방금 만든 폴더도 내 것으로 보이지 않는지 확인한다.
-    fn has_no_owners(folder: &Path, uid: u32) -> bool {
-        let probe = folder.join(format!(".falclone-{}", std::process::id()));
-        if DirBuilder::new().mode(0o700).create(&probe).is_err() {
-            return false;
-        }
-        let owner = probe.symlink_metadata().map(|m| m.uid());
-        let _ = std::fs::remove_dir(&probe);
-        owner.is_ok_and(|owner| owner != uid)
+        let meta = folder.symlink_metadata();
+        meta.is_ok_and(|m| m.is_dir() && m.uid() == uid)
     }
 
     fn make_private(folder: &Path) -> io::Result<()> {
