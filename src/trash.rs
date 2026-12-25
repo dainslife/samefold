@@ -101,7 +101,7 @@ mod freedesktop {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
-    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statfs, statx};
+    use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
 
     use super::*;
 
@@ -169,13 +169,19 @@ mod freedesktop {
     fn is_own(folder: &Path, uid: u32) -> bool {
         folder
             .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || has_no_owners(folder)))
+            .is_ok_and(|m| m.is_dir() && (m.uid() == uid || has_no_owners(folder, uid)))
     }
 
-    /// FAT, exFAT, NTFS에서는 연결한 방식에 따라 모든 파일의 주인이 하나로 보인다.
-    fn has_no_owners(folder: &Path) -> bool {
-        const TYPES: [u64; 3] = [0x4d44, 0x2011_bab0, 0x7366_746e];
-        statfs(folder).is_ok_and(|s| TYPES.contains(&(s.f_type as u64)))
+    /// 주인을 구분하지 않는 디스크(FAT, 옵션 없는 NTFS나 SMB)에서는 모두 한 사람의 것으로 보인다.
+    /// 종류로 짐작하지 않고, 방금 만든 폴더도 내 것으로 보이지 않는지 확인한다.
+    fn has_no_owners(folder: &Path, uid: u32) -> bool {
+        let probe = folder.join(format!(".falclone-{}", std::process::id()));
+        if DirBuilder::new().mode(0o700).create(&probe).is_err() {
+            return false;
+        }
+        let owner = probe.symlink_metadata().map(|m| m.uid());
+        let _ = std::fs::remove_dir(&probe);
+        owner.is_ok_and(|owner| owner != uid)
     }
 
     fn make_private(folder: &Path) -> io::Result<()> {
