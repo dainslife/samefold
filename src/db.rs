@@ -475,8 +475,44 @@ impl Db {
         Ok(value)
     }
 
-    pub(crate) fn conn(&self) -> &Connection {
-        &self.conn
+    // ---- 휴지통 계획 ----
+
+    /// 휴지통으로 보낼 것이 있을 수 있는 묶음
+    pub(crate) fn decided_groups(&self) -> Result<Vec<i64>> {
+        let sql = "SELECT id FROM grp WHERE keeps > 0 AND active > keeps ORDER BY id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn clear_plan(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM plan", [])?;
+        Ok(())
+    }
+
+    /// `reason`이 0이면 보낼 파일, 아니면 [`crate::safety::Skip`]의 값
+    pub(crate) fn add_plan(&self, seq: i64, file: &FileRow, reason: i64) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT INTO plan(seq, file_id, group_id, reason) VALUES(?, ?, ?, ?)")?
+            .execute([seq, file.id, file.group_id, reason])?;
+        Ok(())
+    }
+
+    /// 계획의 `seq`번째(1부터) 줄
+    pub fn plan_row(&self, seq: i64) -> Result<(FileRow, i64)> {
+        let (file, reason) = self
+            .conn
+            .prepare_cached("SELECT file_id, reason FROM plan WHERE seq = ?")?
+            .query_row([seq], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok((self.file(file)?, reason))
+    }
+
+    /// 보낼 (파일, 묶음) id
+    pub(crate) fn planned(&self) -> Result<Vec<(i64, i64)>> {
+        let sql = "SELECT file_id, group_id FROM plan WHERE reason = 0 ORDER BY seq";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 

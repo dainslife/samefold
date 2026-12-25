@@ -17,6 +17,15 @@ pub fn show(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
         scan_section(ui, settings, actions);
         ui.add_space(24.0);
         open_section(ui, settings, actions);
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            if ui.button("휴지통 기록…").clicked() {
+                actions.push(Action::ShowHistory);
+            }
+            if ui.button("보호 폴더…").clicked() {
+                actions.push(Action::ShowProtected);
+            }
+        });
     });
 }
 

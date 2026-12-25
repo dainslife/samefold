@@ -171,3 +171,49 @@ fn typing_in_search_does_not_trigger_shortcuts() {
     press(&mut h, Key::Enter);
     assert_eq!(keeps(&mut h), [false; 3]);
 }
+
+#[test]
+fn preview_trash_and_undo() {
+    let f = sample();
+    let mut h = open(&f);
+    app(&mut h).trash = std::sync::Arc::new(samefold::trash::FolderTrash(f.root().join("휴지통")));
+    h.get_by_label("자동 고르기…").click();
+    h.run_steps(3);
+    h.get_by_label("지금 목록의 묶음 3개에 적용").click();
+    settle(&mut h);
+    assert_eq!(keeps(&mut h), [false, false, true]);
+
+    h.get_by_label("휴지통으로 보내기…").click();
+    h.step();
+    settle(&mut h);
+    h.get_by_label("미리 보기");
+    assert!(f.root().join("a/바다.jpg").exists());
+    h.get_by_label("4개 파일을 휴지통으로 보내기").click();
+    h.step();
+    settle(&mut h);
+    assert!(!f.root().join("a/바다.jpg").exists() && f.root().join("c/바다.jpg").exists());
+    assert!(app(&mut h).session.as_ref().unwrap().ids.is_empty());
+
+    h.get_by_label("되돌리기").click();
+    h.step();
+    settle(&mut h);
+    assert!(f.root().join("a/바다.jpg").exists());
+    assert_eq!(app(&mut h).session.as_ref().unwrap().ids.len(), 3);
+
+    h.get_by_label("기록…").click();
+    h.run_steps(3);
+    h.get_by_label("휴지통 기록");
+    h.get_by_label("이 작업의 0개 모두 되돌리기");
+}
+
+#[test]
+fn shortcuts_are_off_while_a_dialog_is_open() {
+    let f = sample();
+    let mut h = open(&f);
+    h.get_by_label("보호 폴더…").click();
+    h.run_steps(3);
+    press(&mut h, Key::Space);
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(keeps(&mut h), [false; 3]);
+    assert_eq!(app(&mut h).session.as_ref().unwrap().selected, Some(0));
+}

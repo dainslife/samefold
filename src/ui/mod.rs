@@ -16,16 +16,20 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use eframe::egui::{self, CentralPanel, Context, Key, Modifiers, Panel, RichText, Ui};
 
-use dialogs::Dialog;
+use dialogs::{Dialog, HistoryView, Shared, add_folder};
 pub use session::{Detail, Session};
 use widgets::ListState;
 
+use crate::cleanup::{self, Executed, Plan, Restored};
 use crate::db::{self, Baseline, Cancelled, EXTENSION};
+use crate::history::History;
 use crate::jobs::{Job, JobState, Unit};
 use crate::previews::Previews;
+use crate::rules::{Applied, Rule};
 use crate::safety::Protection;
 use crate::scan;
 use crate::settings::{self, Settings};
+use crate::trash::{SystemTrash, Trash};
 use crate::{format, paths};
 
 /// 화면이 요청하는 일
@@ -33,7 +37,20 @@ pub enum Action {
     PickRoots,
     StartScan,
     ShowWarnings,
+    ShowProtected,
+    ShowRules,
+    ShowHistory,
     CloseDialog,
+    PickProtected,
+    ProtectedChanged,
+    PickPreferred,
+    ApplyRule(Rule),
+    /// 미리 보기를 만들어 보여 준다.
+    Preview,
+    /// 미리 보기에 나온 파일을 휴지통으로 보낸다.
+    Execute,
+    /// 기록 id
+    Restore(Vec<i64>),
     PickOpen,
     Open(PathBuf),
     PickSaveAs,
@@ -55,12 +72,18 @@ enum Outcome {
     Opened(PathBuf),
     Scanned(PathBuf, scan::Warnings),
     Saved(PathBuf),
+    Ruled(Applied),
+    Planned(Plan),
+    Executed(Executed),
+    Restored(Restored),
 }
 
 struct Notice {
     text: String,
     error: bool,
     since: Instant,
+    /// 되돌릴 수 있는 작업
+    undo: Option<i64>,
 }
 
 pub struct App {
@@ -69,6 +92,8 @@ pub struct App {
     pub session: Option<Session>,
     previews: Previews,
     protection: Protection,
+    pub trash: Arc<dyn Trash>,
+    history: Option<History>,
     job: Option<Job<Outcome>>,
     dialog: Option<Dialog>,
     notice: Option<Notice>,
@@ -87,6 +112,8 @@ impl App {
             protection: Protection::new(&settings.protected),
             previews: Previews::new(ctx),
             settings,
+            trash: Arc::new(SystemTrash),
+            history: None,
             data_dir,
             session: None,
             job: None,
@@ -129,9 +156,7 @@ impl App {
 
     /// 끌어다 놓거나 고른 폴더를 스캔 목록에 더한다.
     pub fn add_root(&mut self, folder: PathBuf) {
-        if !self.settings.roots.contains(&folder) {
-            self.settings.roots.push(folder);
-        }
+        add_folder(&mut self.settings.roots, folder);
     }
 
     pub fn start_scan(&mut self, ctx: &Context) -> Result<()> {
@@ -183,6 +208,38 @@ impl App {
                         ));
                     }
                 }
+                Outcome::Ruled(applied) => {
+                    self.with_session(Session::reload)?;
+                    self.notify(format!(
+                        "묶음 {}개에서 남길 파일을 골랐습니다. 그대로 둔 묶음 {}개.",
+                        format::count(applied.chosen),
+                        format::count(applied.skipped)
+                    ));
+                }
+                Outcome::Planned(plan) => {
+                    self.dialog = Some(Dialog::Plan {
+                        plan,
+                        list: ListState::default(),
+                    });
+                }
+                Outcome::Executed(done) => {
+                    self.with_session(Session::reload)?;
+                    self.executed(done);
+                }
+                Outcome::Restored(done) => {
+                    self.with_session(Session::reload)?;
+                    if matches!(self.dialog, Some(Dialog::History(_))) {
+                        self.show_history()?;
+                    }
+                    let mut text = format!("{}개를 되돌렸습니다.", format::count(done.files));
+                    if let Some(first) = done.errors.first() {
+                        text += &format!(
+                            " {}개는 되돌리지 못했습니다. {first}",
+                            format::count(done.failed)
+                        );
+                    }
+                    self.notify(text);
+                }
                 Outcome::Saved(path) => {
                     self.settings.add_recent(&path);
                     self.settings.save(&self.data_dir)?;
@@ -194,11 +251,109 @@ impl App {
         self.report(result);
     }
 
+    fn executed(&mut self, done: Executed) {
+        let mut text = format!(
+            "{}개({})를 휴지통으로 보냈습니다.",
+            format::count(done.files),
+            format::bytes(done.bytes)
+        );
+        if done.cancelled {
+            text.insert_str(0, "중간에 멈췄습니다. ");
+        }
+        if done.skipped > 0 {
+            text += &format!(
+                " 바뀌었거나 확인할 수 없어 {}개는 건너뛰었습니다.",
+                format::count(done.skipped)
+            );
+        }
+        if let Some(first) = done.errors.first() {
+            text += &format!(" {}개는 실패했습니다. {first}", format::count(done.failed));
+        }
+        self.notify(text);
+        if let Some(notice) = &mut self.notice {
+            notice.undo = done.run.filter(|_| done.files > 0);
+        }
+    }
+
+    fn history(&mut self) -> Result<&History> {
+        if self.history.is_none() {
+            self.history = Some(History::open(&self.data_dir)?);
+        }
+        self.history.as_ref().context("기록을 열 수 없음")
+    }
+
+    fn show_history(&mut self) -> Result<()> {
+        self.history()?;
+        let previous = match &self.dialog {
+            Some(Dialog::History(view)) => Some(view),
+            _ => None,
+        };
+        if let Some(history) = &self.history {
+            self.dialog = Some(Dialog::History(HistoryView::load(history, previous)?));
+        }
+        Ok(())
+    }
+
+    fn apply_rule(&mut self, ctx: &Context, rule: Rule) -> Result<()> {
+        self.dialog = None;
+        self.settings.save(&self.data_dir)?;
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let (path, ids) = (session.db.path().to_owned(), session.ids.clone());
+        self.start(ctx, "자동 고르기", move |state| {
+            state.set_stage("남길 파일 고르기", Unit::Items);
+            let db = db::Db::open(&path)?;
+            Ok(Outcome::Ruled(rule.apply(&db, &ids, &state.progress)?))
+        });
+        Ok(())
+    }
+
+    fn preview(&mut self, ctx: &Context) {
+        let Some(session) = &self.session else { return };
+        let (path, protection) = (session.db.path().to_owned(), self.protection.clone());
+        self.start(ctx, "미리 보기", move |state| {
+            state.set_stage("고른 묶음 확인", Unit::Items);
+            let db = db::Db::open(&path)?;
+            Ok(Outcome::Planned(cleanup::plan(
+                &db,
+                &protection,
+                &state.progress,
+            )?))
+        });
+    }
+
+    fn execute(&mut self, ctx: &Context) {
+        self.dialog = None;
+        let Some(session) = &self.session else { return };
+        let (path, protection) = (session.db.path().to_owned(), self.protection.clone());
+        let (trash, data_dir) = (self.trash.clone(), self.data_dir.clone());
+        self.start(ctx, "휴지통으로 보내는 중", move |state| {
+            state.set_stage("파일마다 다시 확인하고 보내기", Unit::Items);
+            let (db, history) = (db::Db::open(&path)?, History::open(&data_dir)?);
+            let done =
+                cleanup::execute(&db, &history, trash.as_ref(), &protection, &state.progress)?;
+            Ok(Outcome::Executed(done))
+        });
+    }
+
+    fn restore(&mut self, ctx: &Context, items: Vec<i64>) {
+        self.notice = None;
+        let (trash, data_dir) = (self.trash.clone(), self.data_dir.clone());
+        self.start(ctx, "되돌리는 중", move |state| {
+            state.set_stage("원래 자리로 옮기기", Unit::Items);
+            let history = History::open(&data_dir)?;
+            let done = cleanup::restore(&history, trash.as_ref(), &items, &state.progress)?;
+            Ok(Outcome::Restored(done))
+        });
+    }
+
     fn notify(&mut self, text: String) {
         self.notice = Some(Notice {
             text,
             error: false,
             since: Instant::now(),
+            undo: None,
         });
     }
 
@@ -213,6 +368,7 @@ impl App {
                 },
                 error: !cancelled,
                 since: Instant::now(),
+                undo: None,
             });
         }
     }
@@ -233,6 +389,41 @@ impl App {
                     list: ListState::default(),
                 });
             }),
+            Action::ShowProtected => {
+                self.dialog = Some(Dialog::Protected);
+                Ok(())
+            }
+            Action::ShowRules => {
+                self.dialog = Some(Dialog::Rules(Rule::default()));
+                Ok(())
+            }
+            Action::ShowHistory => self.show_history(),
+            Action::PickProtected => {
+                for folder in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
+                    add_folder(&mut self.settings.protected, folder);
+                }
+                self.protection_changed()
+            }
+            Action::ProtectedChanged => self.protection_changed(),
+            Action::PickPreferred => {
+                for folder in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
+                    add_folder(&mut self.settings.preferred, folder);
+                }
+                self.settings.save(&self.data_dir)
+            }
+            Action::ApplyRule(rule) => self.apply_rule(ctx, rule),
+            Action::Preview => {
+                self.preview(ctx);
+                Ok(())
+            }
+            Action::Execute => {
+                self.execute(ctx);
+                Ok(())
+            }
+            Action::Restore(items) => {
+                self.restore(ctx, items);
+                Ok(())
+            }
             Action::CloseDialog => {
                 self.dialog = None;
                 Ok(())
@@ -294,6 +485,11 @@ impl App {
         self.report(result);
     }
 
+    fn protection_changed(&mut self) -> Result<()> {
+        self.protection = Protection::new(&self.settings.protected);
+        self.settings.save(&self.data_dir)
+    }
+
     fn with_session<T: Default>(
         &mut self,
         work: impl FnOnce(&mut Session) -> Result<T>,
@@ -346,6 +542,9 @@ impl App {
         }
         if pressed(Modifiers::COMMAND, Key::F) {
             session.focus_search = true;
+        }
+        if pressed(Modifiers::COMMAND, Key::Backspace) && session.totals.decided_groups > 0 {
+            actions.push(Action::Preview);
         }
         if ctx.egui_wants_keyboard_input() || ctx.any_popup_open() {
             return;
@@ -443,7 +642,12 @@ impl App {
             CentralPanel::default().show(ui, |ui| home::show(ui, &mut self.settings, &mut actions));
         }
         if let Some(dialog) = &mut self.dialog {
-            dialog.show(&ctx, &mut actions);
+            let shared = Shared {
+                settings: &mut self.settings,
+                session: self.session.as_ref(),
+                history: self.history.as_ref(),
+            };
+            dialog.show(&ctx, shared, &mut actions);
         }
         self.job_dialog(&ctx);
 
@@ -455,18 +659,24 @@ impl App {
     fn notice_bar(&mut self, ui: &mut Ui) {
         let Some(notice) = &self.notice else { return };
         let left = Duration::from_secs(6).saturating_sub(notice.since.elapsed());
-        if !notice.error {
+        // 되돌리기 단추가 있으면 닫을 때까지 둔다.
+        if !notice.error && notice.undo.is_none() {
             if left.is_zero() {
                 self.notice = None;
                 return;
             }
             ui.ctx().request_repaint_after(left);
         }
-        let mut close = false;
+        let (mut close, mut undo) = (false, None);
         Panel::bottom("notice").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 close = ui.button("닫기").clicked();
+                if let Some(run) = notice.undo
+                    && ui.button("되돌리기").clicked()
+                {
+                    undo = Some(run);
+                }
                 let text = RichText::new(&notice.text);
                 let color = ui.visuals().error_fg_color;
                 ui.label(if notice.error {
@@ -479,6 +689,13 @@ impl App {
         });
         if close {
             self.notice = None;
+        }
+        if let Some(run) = undo {
+            let items = self.history().and_then(|h| h.item_ids(run));
+            match items {
+                Ok(items) => self.restore(&ui.ctx().clone(), items),
+                Err(error) => self.report(Err(error)),
+            }
         }
     }
 
@@ -520,16 +737,30 @@ impl App {
 }
 
 fn toolbar(ui: &mut Ui, session: &Session, actions: &mut Vec<Action>) {
+    let totals = session.totals;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        if ui.button("처음으로").clicked() {
-            actions.push(Action::CloseSession);
+        for (label, action) in [
+            ("처음으로", Action::CloseSession),
+            ("다른 이름으로 저장…", Action::PickSaveAs),
+            ("기록…", Action::ShowHistory),
+            ("보호 폴더…", Action::ShowProtected),
+            ("자동 고르기…", Action::ShowRules),
+        ] {
+            if ui.button(label).clicked() {
+                actions.push(action);
+            }
         }
-        if ui.button("다른 이름으로 저장…").clicked() {
-            actions.push(Action::PickSaveAs);
+        let send = egui::Button::new(RichText::new("휴지통으로 보내기…").strong());
+        let send = ui.add_enabled(totals.decided_groups > 0, send);
+        if send
+            .on_hover_text("먼저 미리 보기를 보여 줍니다.")
+            .clicked()
+        {
+            actions.push(Action::Preview);
         }
-        ui.separator();
-        let totals = session.totals;
+    });
+    ui.horizontal(|ui| {
         ui.label(format!(
             "중복 묶음 {}개 · 파일 {}개 · 되찾을 수 있는 용량",
             format::count(totals.groups),
