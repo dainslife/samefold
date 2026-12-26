@@ -17,6 +17,11 @@ pub trait Trash: Send + Sync {
         Ok(())
     }
 
+    /// [`Trash::locate`]가 휴지통을 정말 찾아보는지. 아니면 못 찾았어도 없다고 할 수 없다.
+    fn can_locate(&self) -> bool {
+        false
+    }
+
     /// 위치를 바로 알 수 없었던 파일들의 휴지통 경로를 한꺼번에 찾는다.
     /// `since`(유닉스 초) 이후에 버린 것만 본다.
     fn locate(&self, originals: &[PathBuf], since: i64) -> Result<Vec<Option<PathBuf>>> {
@@ -74,6 +79,10 @@ impl Trash for SystemTrash {
 
     fn ready(&self, path: &Path) -> Result<()> {
         freedesktop::ready(path, &freedesktop::home()?)
+    }
+
+    fn can_locate(&self) -> bool {
+        true
     }
 
     fn locate(&self, originals: &[PathBuf], since: i64) -> Result<Vec<Option<PathBuf>>> {

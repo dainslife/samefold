@@ -160,7 +160,10 @@ pub fn execute(
                 Ok(checked) => checked,
                 Err(skip) => {
                     out.skipped += 1;
+                    let there = paths::decode(&file.path).map(|p| look(&p));
                     let state = match skip {
+                        // 디스크가 빠진 것일 수 있다. 없어졌다고 적으면 다시 연결해도 목록에 안 나온다.
+                        Skip::Missing if matches!(there, Ok(Look::Unknown)) => None,
                         Skip::Missing => Some(FileState::Missing),
                         Skip::Changed => Some(FileState::Changed),
                         _ => None,
@@ -194,6 +197,9 @@ pub fn execute(
                     if out.errors.len() < MAX_ERRORS {
                         out.errors
                             .push(format!("{}: {error}", paths::display(&file.path)));
+                    }
+                    if place_now == Look::Unknown {
+                        bail!("파일이 있던 폴더를 볼 수 없습니다. 디스크 연결을 확인하세요.");
                     }
                 }
                 moved => {
@@ -460,7 +466,12 @@ fn restore_one(history: &History, trash: &dyn Trash, item: &Item) -> Result<()> 
     };
     let Some(place) = place else {
         if item.state == ItemState::Pending && original.symlink_metadata().is_ok() {
-            return Err(NotSent.into());
+            if trash.can_locate() {
+                return Err(NotSent.into());
+            }
+            bail!(
+                "원래 자리에 파일이 있음. 보내지 않은 원본일 수 있으니 지우지 말고 휴지통을 확인하세요"
+            );
         }
         bail!("휴지통에서의 위치를 알 수 없음. 파일 관리자에서 되돌리세요.");
     };

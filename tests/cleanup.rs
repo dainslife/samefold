@@ -627,8 +627,14 @@ fn a_file_lost_from_view_can_still_be_restored() {
 }
 
 /// 옮기기 전에 디스크가 빠진 휴지통
-struct PulledFirst;
+struct PulledFirst {
+    can_locate: bool,
+}
 impl Trash for PulledFirst {
+    fn can_locate(&self) -> bool {
+        self.can_locate
+    }
+
     fn trash(&self, path: &Path) -> anyhow::Result<Option<PathBuf>> {
         let folder = path.parent().unwrap();
         std::fs::rename(folder, folder.with_extension("빠짐"))?;
@@ -641,15 +647,16 @@ fn a_file_that_never_moved_is_settled_after_the_disk_returns() {
     let s = setup(sample());
     s.keep(3, &[0]);
     s.plan(&open());
+    let trash = PulledFirst { can_locate: true };
     let progress = Progress::default();
-    let done = cleanup::execute(&s.db, &s.history, &PulledFirst, &open(), &progress).unwrap();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
     let root = s.f.root();
     std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
     let items = s.history.item_ids(done.run.unwrap()).unwrap();
-    let back = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    let back = cleanup::restore(&s.history, &trash, &items, &progress).unwrap();
     assert_eq!((back.files, back.failed, back.untouched), (0, 0, 1));
     assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Failed);
-    let again = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    let again = cleanup::restore(&s.history, &trash, &items, &progress).unwrap();
     assert_eq!((again.failed, again.untouched), (0, 0));
 }
 
@@ -659,23 +666,55 @@ fn an_edited_original_is_not_called_another_file() {
     let s = setup(sample());
     s.keep(3, &[0]);
     s.plan(&open());
+    let trash = PulledFirst { can_locate: true };
     let progress = Progress::default();
-    let done = cleanup::execute(&s.db, &s.history, &PulledFirst, &open(), &progress).unwrap();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
     let root = s.f.root();
     std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
     std::fs::write(root.join("b/3"), "고친 원본").unwrap();
     let items = s.history.item_ids(done.run.unwrap()).unwrap();
-    let back = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    // 휴지통을 찾아볼 수 없으면(macOS) 단정하지 않고 다시 되돌려 볼 수 있게 둔다.
+    let blind = PulledFirst { can_locate: false };
+    let back = cleanup::restore(&s.history, &blind, &items, &progress).unwrap();
+    assert!(
+        back.errors[0].contains("휴지통을 확인"),
+        "{:?}",
+        back.errors
+    );
+    assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Pending);
+    let back = cleanup::restore(&s.history, &trash, &items, &progress).unwrap();
     assert!(
         back.errors[0].contains("지우지 마세요"),
         "{:?}",
         back.errors
     );
     assert_eq!(s.history.item(items[0]).unwrap().state, ItemState::Failed);
-    let again = cleanup::restore(&s.history, &PulledFirst, &items, &progress).unwrap();
+    let again = cleanup::restore(&s.history, &trash, &items, &progress).unwrap();
     assert_eq!(again.failed, 0);
     assert_eq!(
         std::fs::read_to_string(root.join("b/3")).unwrap(),
         "고친 원본"
     );
+}
+
+#[test]
+fn an_unplugged_disk_does_not_lose_the_rest_of_the_plan() {
+    let mut f = Fixture::new();
+    f.group("가", &[("b/1", 1), ("b/2", 1)]);
+    f.group("나", &[("b/3", 1), ("b/4", 1)]);
+    let s = setup(f);
+    s.keep(1, &[0]);
+    s.keep(2, &[0]);
+    s.plan(&open());
+    let trash = PulledFirst { can_locate: true };
+    let progress = Progress::default();
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
+    assert!(done.stopped.unwrap().contains("디스크 연결"));
+    assert_eq!((done.failed, done.skipped), (1, 0));
+    // 시작하기 전부터 빠져 있어도 없어졌다고 적지 않는다.
+    let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
+    assert_eq!((done.failed, done.skipped), (0, 2));
+    let root = s.f.root();
+    std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
+    assert_eq!(s.plan(&open()).files, 2);
 }
