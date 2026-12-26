@@ -350,6 +350,12 @@ impl App {
                 format::count(done.skipped)
             );
         }
+        if done.unseen > 0 {
+            text += &format!(
+                " 그중 {}개는 폴더를 볼 수 없었습니다. 디스크 연결을 확인하세요.",
+                format::count(done.unseen)
+            );
+        }
         if let Some(first) = done.errors.first() {
             text += &format!(" {}개는 실패했습니다. {first}", format::count(done.failed));
         }
@@ -359,7 +365,7 @@ impl App {
         self.notify(text);
         if let Some(notice) = &mut self.notice {
             notice.undo = done.run.filter(|_| done.files > 0);
-            notice.error = done.stopped.is_some() || done.failed > 0;
+            notice.error = done.stopped.is_some() || done.failed > 0 || done.unseen > 0;
         }
     }
 

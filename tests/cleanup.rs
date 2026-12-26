@@ -713,7 +713,7 @@ fn an_unplugged_disk_does_not_lose_the_rest_of_the_plan() {
     assert_eq!((done.failed, done.skipped), (1, 0));
     // 시작하기 전부터 빠져 있어도 없어졌다고 적지 않는다.
     let done = cleanup::execute(&s.db, &s.history, &trash, &open(), &progress).unwrap();
-    assert_eq!((done.failed, done.skipped), (0, 2));
+    assert_eq!((done.failed, done.skipped, done.unseen), (0, 2, 2));
     let root = s.f.root();
     std::fs::rename(root.join("b.빠짐"), root.join("b")).unwrap();
     assert_eq!(s.plan(&open()).files, 2);

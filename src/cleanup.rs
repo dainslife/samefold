@@ -102,6 +102,8 @@ pub struct Executed {
     pub files: u64,
     pub bytes: u64,
     pub skipped: u64,
+    /// 건너뛴 것 가운데, 폴더에 닿을 수 없었던 파일
+    pub unseen: u64,
     pub failed: u64,
     /// 처음 몇 개의 실패 이유
     pub errors: Vec<String>,
@@ -160,11 +162,16 @@ pub fn execute(
                 Ok(checked) => checked,
                 Err(skip) => {
                     out.skipped += 1;
-                    let there = paths::decode(&file.path).map(|p| look(&p));
                     let state = match skip {
-                        // 디스크가 빠진 것일 수 있다. 없어졌다고 적으면 다시 연결해도 목록에 안 나온다.
-                        Skip::Missing if matches!(there, Ok(Look::Unknown)) => None,
-                        Skip::Missing => Some(FileState::Missing),
+                        // 디스크가 빠졌던 것이면 없어졌다고 적지 않는다. 적으면 다시 연결해도 목록에 안 나온다.
+                        Skip::Missing => match paths::decode(&file.path).map(|p| look(&p)) {
+                            Ok(Look::Gone) => Some(FileState::Missing),
+                            Ok(Look::Unknown) => {
+                                out.unseen += 1;
+                                None
+                            }
+                            _ => None,
+                        },
                         Skip::Changed => Some(FileState::Changed),
                         _ => None,
                     };
